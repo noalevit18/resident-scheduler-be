@@ -86,14 +86,15 @@ class OnCallShiftService:
             created_at=version_row.created_at, created_by=version_row.created_by,
         )
 
-    def update_monthly_shifts(
-        self, unit_id: UUID, division_id: UUID, month: str, data: MonthlyOnCallShiftsUpdate, created_by: Optional[UUID],
-    ) -> MonthlyOnCallShiftsResponse:
-        for entry in data.entries:
+    def validate_entries(self, unit_id: UUID, division_id: UUID, month: str, entries: list[OnCallShiftEntry]) -> None:
+        """Raises ValueError for an entry outside the month or an unknown
+        staff member, OnCallStationDivisionMismatchError for a station that
+        is missing or in another division."""
+        for entry in entries:
             if entry.date.strftime("%Y-%m") != month:
                 raise ValueError(f"Entry date {entry.date} is not in month {month}")
 
-        staff_ids = {sid for e in data.entries for sid in e.station_assignments}
+        staff_ids = {sid for e in entries for sid in e.station_assignments}
         existing_staff_ids = self.staff_service.get_unit_member_ids(list(staff_ids), unit_id)
         if staff_ids - existing_staff_ids:
             raise ValueError("Staff member not found")
@@ -101,13 +102,17 @@ class OnCallShiftService:
         # include_deleted=True: a shift may reference a station that has
         # since been deleted (kept for history) — only a station missing
         # entirely or belonging to another division is rejected.
-        station_ids = {sta for e in data.entries for sta in e.station_assignments.values()}
+        station_ids = {sta for e in entries for sta in e.station_assignments.values()}
         existing_stations = self.on_call_station_service.get_by_ids(list(station_ids), division_id, include_deleted=True)
         if set(station_ids) - set(existing_stations.keys()):
             raise OnCallStationDivisionMismatchError(
                 "on_call_station_wrong_division", "One or more stations are not in this division",
             )
 
+    def update_monthly_shifts(
+        self, unit_id: UUID, division_id: UUID, month: str, data: MonthlyOnCallShiftsUpdate, created_by: Optional[UUID],
+    ) -> MonthlyOnCallShiftsResponse:
+        self.validate_entries(unit_id, division_id, month, data.entries)
         rows = self.repository.save_entries_snapshot(
             unit_id, division_id, month, data.entries, created_by, is_published=data.is_published,
         )
