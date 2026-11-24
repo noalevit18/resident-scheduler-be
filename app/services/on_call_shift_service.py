@@ -139,6 +139,10 @@ class OnCallShiftService:
                 "External physicians can only be assigned to stations open to external physicians",
             )
 
+    def validate_entries(self, unit_id: UUID, division_id: UUID, month: str, entries: list[OnCallShiftEntry]) -> None:
+        """Compatibility entry point used by AI roster draft validation."""
+        self.validate_shifts(unit_id, division_id, month, entries)
+
     def write_shifts(
         self, unit_id: UUID, division_id: UUID, month: str, entries: list[OnCallShiftEntry], is_published: bool,
         created_by: Optional[UUID], version_row: OnCallSchedulingVersion,

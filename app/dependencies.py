@@ -195,3 +195,64 @@ def get_staff_rotation_service(repo: StaffRotationRepository = Depends(get_staff
 def get_staff_settings_service(certification_service: StaffCertificationService = Depends(get_certification_service),
                                rotation_service: StaffRotationService = Depends(get_staff_rotation_service)): return StaffSettingsService(certification_service, rotation_service)
 
+# --- AI / LLM ---
+from functools import lru_cache
+from typing import Callable
+
+from app.services.llm.client import LlmClient, build_llm_client
+from app.services.llm.config import get_llm_settings
+from app.services.llm.errors import llm_not_configured
+from app.services.llm.tools import SchedulingDataReader, SchedulingScope
+from app.services.ai_constraint_service import AiConstraintService
+from app.services.ai_assistant_service import AiAssistantService
+from app.services.ai_roster_suggestion_service import AiRosterSuggestionService
+
+
+@lru_cache
+def _shared_llm_client() -> LlmClient:
+    settings = get_llm_settings()
+    return build_llm_client(settings.anthropic_api_key, settings.model, settings.timeout_seconds, settings.max_retries)
+
+
+def get_llm_client() -> LlmClient:
+    if not get_llm_settings().anthropic_api_key:
+        raise llm_not_configured()
+    return _shared_llm_client()
+
+
+SchedulingReaderFactory = Callable[[SchedulingScope], SchedulingDataReader]
+
+
+def get_scheduling_reader_factory(
+    staff_service: StaffService = Depends(get_staff_service),
+    on_call_shift_service: OnCallShiftService = Depends(get_on_call_shift_service),
+    constraint_service: ConstraintService = Depends(get_constraint_service),
+    constraint_type_service: ConstraintTypeService = Depends(get_constraint_type_service),
+    on_call_station_service: OnCallStationService = Depends(get_on_call_station_service),
+    on_call_settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    special_date_service: SpecialDateService = Depends(get_special_date_service),
+) -> SchedulingReaderFactory:
+    def build(scope: SchedulingScope) -> SchedulingDataReader:
+        return SchedulingDataReader(
+            scope, staff_service, on_call_shift_service, constraint_service, constraint_type_service,
+            on_call_station_service, on_call_settings_service, special_date_service,
+        )
+    return build
+
+
+def get_ai_constraint_service(
+    llm: LlmClient = Depends(get_llm_client),
+    constraint_service: ConstraintService = Depends(get_constraint_service),
+) -> AiConstraintService:
+    return AiConstraintService(llm, constraint_service)
+
+
+def get_ai_assistant_service(llm: LlmClient = Depends(get_llm_client)) -> AiAssistantService:
+    return AiAssistantService(llm)
+
+
+def get_ai_roster_suggestion_service(
+    llm: LlmClient = Depends(get_llm_client),
+    on_call_shift_service: OnCallShiftService = Depends(get_on_call_shift_service),
+) -> AiRosterSuggestionService:
+    return AiRosterSuggestionService(llm, on_call_shift_service)

@@ -2,7 +2,7 @@ import enum
 import re
 import datetime as dt
 from datetime import datetime, date
-from typing import Annotated, Optional, List, Any, Dict
+from typing import Annotated, Optional, List, Any, Dict, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationInfo, field_validator, model_validator
@@ -1369,3 +1369,65 @@ class OnCallSchedulingHistoryResponse(SnakeCaseModel):
     created_by: Optional[UUID] = None
     entities: List[OnCallSchedulingVersionEntityResponse] = Field(default_factory=list)
     published_unit_ids: List[UUID] = Field(default_factory=list)
+
+
+# ==========================================
+# AI SCHEMAS
+# ==========================================
+
+class AiConstraintParseRequest(SnakeCaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
+class AiConstraintParseResponse(SnakeCaseModel):
+    """A draft only — nothing is saved. `unresolved` quotes note parts the
+    AI could not map to a resident, type or date."""
+    entries: List[ConstraintEntry]
+    unresolved: List[str] = Field(default_factory=list)
+
+
+class AiChatMessage(SnakeCaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=8000)
+
+
+class AiChatRequest(SnakeCaseModel):
+    messages: List[AiChatMessage] = Field(..., min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def _ends_with_user_message(self):
+        if self.messages[-1].role != "user":
+            raise ValueError("The last message must be from the user")
+        if self.messages[0].role != "user":
+            raise ValueError("The first message must be from the user")
+        return self
+
+
+class AiViolationCode(str, enum.Enum):
+    unknown_resident = "unknown_resident"
+    unknown_station = "unknown_station"
+    station_not_covered = "station_not_covered"
+    date_outside_month = "date_outside_month"
+    duplicate_assignment = "duplicate_assignment"
+    blocking_constraint = "blocking_constraint"
+    not_certified = "not_certified"
+
+
+class AiViolation(SnakeCaseModel):
+    code: AiViolationCode
+    date: Optional[dt.date] = None
+    staff_member_id: Optional[UUID] = None
+    station_id: Optional[int] = None
+    # Set for assignments that were dropped from the draft (vs. kept and flagged).
+    dropped: bool = False
+
+
+class AiRosterSuggestionRequest(SnakeCaseModel):
+    instructions: Optional[str] = Field(None, max_length=2000)
+
+
+class AiRosterSuggestionResponse(SnakeCaseModel):
+    """A draft only — nothing is saved. Apply it through PUT /onCall."""
+    entries: List[OnCallShiftEntry]
+    violations: List[AiViolation] = Field(default_factory=list)
+    rationale: str

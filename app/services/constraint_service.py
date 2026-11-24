@@ -62,13 +62,13 @@ class ConstraintService:
     def get_version_history(self, unit_id: UUID, month: str):
         return self.repository.get_version_history(unit_id, month)
 
-    def update_monthly_constraints(
-        self, unit_id: UUID, month: str, account_id: UUID, data: MonthlyConstraintsUpdate, created_by: Optional[UUID],
-    ):
+    def validate_entries(self, unit_id: UUID, month: str, account_id: UUID, entries: list[ConstraintEntry]) -> None:
+        """Raises ValueError when an entry is outside the month, repeats a
+        Friday-rank date, or references an unknown type or staff member."""
         type_ids: set = set()
         staff_ids: set = set()
         rank_dates: set = set()
-        for entry in data.entries:
+        for entry in entries:
             if entry.date.strftime("%Y-%m") != month:
                 raise ValueError(f"Entry date {entry.date} is not in month {month}")
             if entry.type_id is None:
@@ -89,6 +89,10 @@ class ConstraintService:
         if staff_ids - existing_staff_ids:
             raise ValueError("Staff member not found")
 
+    def update_monthly_constraints(
+        self, unit_id: UUID, month: str, account_id: UUID, data: MonthlyConstraintsUpdate, created_by: Optional[UUID],
+    ):
+        self.validate_entries(unit_id, month, account_id, data.entries)
         rows = self.repository.save_entries_snapshot(unit_id, month, data.entries, created_by)
         logger.info(
             "Saved monthly constraints snapshot: %d entries (unit_id=%s, month=%s) by %s",
