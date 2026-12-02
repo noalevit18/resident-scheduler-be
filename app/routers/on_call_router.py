@@ -10,6 +10,8 @@ from app.schemas.schemas import (
     OnCallStationGroupResponse,
     OnCallUnitSettingsWrite,
     OnCallUnitSettingsResponse,
+    OnCallUnitColorsWrite,
+    OnCallUnitColorsResponse,
     OnCallGeneralSettingsWrite,
     OnCallGeneralSettingsResponse,
     MonthlyOnCallShiftsUpdate,
@@ -87,6 +89,24 @@ def get_on_call_shifts(
     return service.get_monthly(unit_id, month, version)
 
 
+@router.get("/residentUnits", response_model=dict[UUID, MonthlyOnCallShiftsResponse])
+def get_resident_units_on_call_shifts(
+    division_id: UUID, month: str,
+    service: OnCallShiftService = Depends(get_on_call_shift_service),
+    unit_service: UnitService = Depends(get_unit_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The latest on-call shifts of every active residents unit of the division, by unit — one request for them all."""
+    _validate_month(month)
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_division(user, division_id)
+    return {
+        unit_id: service.get_monthly(unit_id, month, None)
+        for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
+    }
+
+
 @router.post("", response_model=MonthlyOnCallShiftsResponse)
 def update_on_call_shifts(
     unit_id: UUID,
@@ -137,6 +157,27 @@ def get_on_call_day_stations(
     authz.authorize_division_view(user, unit_id)
     try:
         return service.get_month(unit_id, month, version)
+    except OnCallDayStationError as e:
+        return _day_error_response(e)
+
+
+@router.get("/dayStations/residentUnits", response_model=dict[UUID, OnCallDayStationsResponse])
+def get_resident_units_on_call_day_stations(
+    division_id: UUID, month: str,
+    service: OnCallDayStationService = Depends(get_on_call_day_station_service),
+    unit_service: UnitService = Depends(get_unit_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The latest day-station changes of every active residents unit of the division, by unit."""
+    _validate_month(month)
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_division(user, division_id)
+    try:
+        return {
+            unit_id: service.get_month(unit_id, month, None)
+            for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
+        }
     except OnCallDayStationError as e:
         return _day_error_response(e)
 
@@ -533,3 +574,20 @@ def replace_on_call_unit_settings(
         return _settings_error_response(e)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.put("/unitColors", response_model=OnCallUnitColorsResponse)
+def replace_on_call_unit_colors(
+    data: OnCallUnitColorsWrite,
+    service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """Sets the listed units' on-call colors (used by the schedule's Excel export); read back via /metadata."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
+    division_id = _current_user_division_id(user, authz)
+    try:
+        return service.update_unit_colors(division_id, data)
+    except OnCallSettingsError as e:
+        return _settings_error_response(e)
