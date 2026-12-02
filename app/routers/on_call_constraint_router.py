@@ -26,6 +26,7 @@ from app.services.staff_member_submission_metadata_service import (
     StaffMemberSubmissionMetadataService, SubmissionWindowError,
 )
 from app.services.authorization_service import AuthorizationError, AuthorizationService
+from app.services.unit_service import UnitService
 from app.repositories.constraint_repository import MONTH_PATTERN, VersionConflictError
 from app.dependencies import (
     get_on_call_constraint_service,
@@ -33,6 +34,7 @@ from app.dependencies import (
     get_constraint_type_service,
     get_staff_member_submission_metadata_service,
     get_authorization_service,
+    get_unit_service,
 )
 from app.context import bind_current_user
 
@@ -56,6 +58,24 @@ def get_on_call_constraints(
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
     return service.get_monthly_constraints(unit_id, month, version_id)
+
+
+@router.get("/residentUnits", response_model=dict[UUID, MonthlyOnCallConstraintsResponse])
+def get_resident_units_on_call_constraints(
+    division_id: UUID, month: str,
+    service: OnCallConstraintService = Depends(get_on_call_constraint_service),
+    unit_service: UnitService = Depends(get_unit_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The latest on-call constraints of every active residents unit of the division, by unit."""
+    _validate_month(month)
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_division(user, division_id)
+    return {
+        unit_id: service.get_monthly_constraints(unit_id, month, None)
+        for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
+    }
 
 
 @router.post("", response_model=list[OnCallConstraintResponse])

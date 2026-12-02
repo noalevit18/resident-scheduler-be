@@ -78,6 +78,12 @@ class OnCallSettingsRepository:
         rows = self.db.query(Unit.id, Unit.name).filter(Unit.division_id == division_id).all()
         return {row.id: row.name for row in rows}
 
+    def set_unit_on_call_colors(self, division_id: UUID, colors: dict[UUID, str]) -> None:
+        """Sets each listed unit's on-call color; the caller commits."""
+        units = self.db.query(Unit).filter(Unit.division_id == division_id, Unit.id.in_(colors.keys())).all()
+        for unit in units:
+            unit.on_call_color = colors[unit.id]
+
     def coverage_by_unit(self, division_id: UUID) -> dict[UUID, list[int]]:
         """Each restricted unit's coverable active stations. Units with no rows (cover everything) are absent."""
         rows = (

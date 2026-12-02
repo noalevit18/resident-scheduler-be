@@ -5,7 +5,7 @@ from datetime import datetime, date
 from typing import Annotated, Optional, List, Any, Dict
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, ValidationInfo, field_validator, model_validator
 
 
 # ==========================================
@@ -167,6 +167,7 @@ class Unit(SnakeCaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     active: bool = False
     mode: UnitMode = UnitMode.residents
+    on_call_color: Optional[str] = None
     created_at: Optional[datetime] = None
 
 
@@ -566,6 +567,18 @@ class OnCallUnitSettingsResponse(SnakeCaseModel):
     unit_id: UUID
     station_ids: List[int] = Field(default_factory=list)
     priority_station_ids: List[int] = Field(default_factory=list)
+
+
+HEX_COLOR_PATTERN = r"^#[0-9a-fA-F]{6}$"
+
+
+class OnCallUnitColorsWrite(SnakeCaseModel):
+    """Unit id -> its "#rrggbb" on-call color. Only the listed units change."""
+    colors: Dict[UUID, Annotated[str, StringConstraints(pattern=HEX_COLOR_PATTERN, to_lower=True)]]
+
+
+class OnCallUnitColorsResponse(SnakeCaseModel):
+    colors: Dict[UUID, str]
 
 
 ON_CALL_SHIFT_LENGTH_DEFAULT_HOURS = 24

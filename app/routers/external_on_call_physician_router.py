@@ -15,7 +15,8 @@ from app.services.external_on_call_physician_service import (
     ExternalOnCallPhysicianNotFoundError,
     ExternalOnCallPhysicianService,
 )
-from app.dependencies import get_authorization_service, get_external_on_call_physician_service
+from app.services.unit_service import UnitService
+from app.dependencies import get_authorization_service, get_external_on_call_physician_service, get_unit_service
 from app.context import bind_current_user
 
 router = APIRouter(prefix="/onCall/externalPhysicians", tags=["onCall"])
@@ -42,6 +43,24 @@ def get_external_physicians(
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
     return service.get_all(unit_id, include_archived)
+
+
+@router.get("/residentUnits", response_model=dict[UUID, list[ExternalOnCallPhysicianResponse]])
+def get_resident_units_external_physicians(
+    division_id: UUID,
+    include_archived: bool = False,
+    service: ExternalOnCallPhysicianService = Depends(get_external_on_call_physician_service),
+    unit_service: UnitService = Depends(get_unit_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The external physicians of every active residents unit of the division, by unit."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_division(user, division_id)
+    return {
+        unit_id: service.get_all(unit_id, include_archived)
+        for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
+    }
 
 
 @router.post("", response_model=ExternalOnCallPhysicianResponse)

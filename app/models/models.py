@@ -129,6 +129,8 @@ class Unit(Base):
     mode: Mapped[UnitMode] = mapped_column(
         SQLEnum(UnitMode, name="unit_mode"), default=UnitMode.RESIDENTS, server_default="RESIDENTS", nullable=False,
     )
+    # The unit's "#rrggbb" color in the on-call schedule's export; null until an admin picks one.
+    on_call_color: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

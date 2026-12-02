@@ -3,7 +3,8 @@ from uuid import UUID
 from app.schemas.schemas import StaffCreate, StaffUpdate, StaffResponse
 from app.services.staff_service import StaffService
 from app.services.authorization_service import AuthorizationService
-from app.dependencies import get_staff_service, get_authorization_service
+from app.services.unit_service import UnitService
+from app.dependencies import get_staff_service, get_authorization_service, get_unit_service
 from app.context import bind_current_user
 
 router = APIRouter(prefix="/staff", tags=["staff"])
@@ -19,6 +20,23 @@ def get_staff_members(
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
     return service.get_all_members(unit_id)
+
+# Declared before "/{member_id}", which would otherwise take "residentUnits" as a member id.
+@router.get("/residentUnits", response_model=dict[UUID, list[StaffResponse]])
+def get_resident_units_staff_members(
+    division_id: UUID,
+    service: StaffService = Depends(get_staff_service),
+    unit_service: UnitService = Depends(get_unit_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The staff of every active residents unit of the division, by unit — one request for them all."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_division(user, division_id)
+    return {
+        unit_id: service.get_all_members(unit_id)
+        for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
+    }
 
 @router.get("/{member_id}", response_model=StaffResponse)
 def get_member(
