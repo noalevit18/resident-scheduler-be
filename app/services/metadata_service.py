@@ -9,7 +9,14 @@ class MetadataService:
 
         return {
             "units": {
-                str(u.id): {"name": u.name, "active": u.active, "mode": u.mode.value, "on_call_color": u.on_call_color}
+                str(u.id): {
+                    "name": u.name,
+                    "active": u.active,
+                    "mode": u.mode.value,
+                    "on_call_color": u.on_call_color,
+                    "is_nurtured": u.is_nurtured,
+                    "min_rotational_residents": u.min_rotational_residents,
+                }
                 for u in units
             },
         }

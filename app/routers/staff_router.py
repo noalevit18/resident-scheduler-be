@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from uuid import UUID
 from app.schemas.schemas import StaffCreate, StaffUpdate, StaffResponse
 from app.services.staff_service import StaffService
@@ -13,13 +15,16 @@ router = APIRouter(prefix="/staff", tags=["staff"])
 @router.get("", response_model=list[StaffResponse])
 def get_staff_members(
     unit_id: UUID,
+    month: Optional[str] = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
     service: StaffService = Depends(get_staff_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
+    """The unit's staff. With `month` ("YYYY-MM"), a nurtured unit's list also
+    holds the residents rotating into it that month (each keeps its home unit_id)."""
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
-    return service.get_all_members(unit_id)
+    return service.get_all_members(unit_id, month)
 
 # Declared before "/{member_id}", which would otherwise take "residentUnits" as a member id.
 @router.get("/residentUnits", response_model=dict[UUID, list[StaffResponse]])

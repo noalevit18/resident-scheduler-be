@@ -159,6 +159,7 @@ class ScheduleRepository:
             ScheduleAssignment(
                 schedule_station_id=station_row.id,
                 staff_member_id=assignment.staff_member_id,
+                external_on_call_physician_id=assignment.external_physician_id,
                 is_stand_by=assignment.is_stand_by,
             )
             for station_row, entry in station_pairs

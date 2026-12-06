@@ -1,11 +1,11 @@
 # Project Overview & Architecture
 - **Stack**: Python FastAPI (Backend), SQLAlchemy, Alembic, Pydantic, PostgreSQL, Docker.
-- **Backend structure**: `backend/app/` — routes in `routers/`, business logic in `services/`, DB models in `models/`, DAO in `repositories/`, pydantic schemas in `schemas/`.
+- **Backend structure**: `app/` — routes in `routers/`, business logic in `services/`, DB models in `models/`, DAO in `repositories/`, pydantic schemas in `schemas/`.
 - ** Dependency injection**: all the dependencies are in `app/dependencies`.
-- ** Alembic migration files are in `app/migrations/` and init file is `app/alembic.ini`.
+- ** Alembic migration files are in `migrations/` and init file is `alembic.ini` (both at the repo root).
 
 # Workflow & Commands
-- **Install BE**: `cd backend && pip install --no-cache-dir -r requirements.txt`
+- **Install BE**: `pip install --no-cache-dir -r requirements.txt`
 - **Run BE Dev**: `uvicorn app.main:app --reload`
 - **Run Tests**: `pytest` (backend)
 - 

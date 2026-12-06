@@ -168,6 +168,9 @@ class Unit(SnakeCaseModel):
     active: bool = False
     mode: UnitMode = UnitMode.residents
     on_call_color: Optional[str] = None
+    # Nurtured units are staffed by the residents rotating there (see models.Unit).
+    is_nurtured: bool = False
+    min_rotational_residents: Optional[int] = Field(None, ge=0)
     created_at: Optional[datetime] = None
 
 
@@ -210,6 +213,8 @@ class StaffRotationResponse(StaffRotation):
 
     id: int
     division_id: UUID
+    # The nurtured unit this rotation staffs; set in the DB only.
+    unit_id: Optional[UUID] = None
     created_at: datetime
 
 
@@ -551,9 +556,12 @@ class OnCallStationGroupResponse(SnakeCaseModel):
 
 
 class OnCallUnitSettingsWrite(SnakeCaseModel):
-    """`station_ids`: the stations the unit can cover; empty means every
-    station. `priority_station_ids`: the stations where the unit is the
-    priority unit (a station has at most one, so this takes it over)."""
+    """`has_on_call_shifts` false: the unit's staff do no on-call shifts in any
+    station (then it lists no stations). `station_ids`: the stations the unit
+    can cover; empty means every station. `priority_station_ids`: the stations
+    where the unit is the priority unit (a station has at most one, so this
+    takes it over)."""
+    has_on_call_shifts: bool = True
     station_ids: List[int] = Field(default_factory=list)
     priority_station_ids: List[int] = Field(default_factory=list)
 
@@ -565,6 +573,7 @@ class OnCallUnitSettingsWrite(SnakeCaseModel):
 
 class OnCallUnitSettingsResponse(SnakeCaseModel):
     unit_id: UUID
+    has_on_call_shifts: bool = True
     station_ids: List[int] = Field(default_factory=list)
     priority_station_ids: List[int] = Field(default_factory=list)
 
@@ -703,8 +712,17 @@ class StationResponse(Station):
 # ==========================================
 
 class ScheduleAssignmentEntry(SnakeCaseModel):
-    staff_member_id: UUID
+    """A staff member (`staff_member_id`) or one of the unit's external
+    physicians (`external_physician_id`) — exactly one of the two."""
+    staff_member_id: Optional[UUID] = None
+    external_physician_id: Optional[UUID] = None
     is_stand_by: bool = False
+
+    @model_validator(mode="after")
+    def staff_or_external(self):
+        if (self.staff_member_id is None) == (self.external_physician_id is None):
+            raise ValueError("Exactly one of staff_member_id or external_physician_id must be set")
+        return self
 
 
 class ScheduleStationEntry(SnakeCaseModel):

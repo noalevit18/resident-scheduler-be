@@ -78,6 +78,14 @@ class OnCallSettingsRepository:
         rows = self.db.query(Unit.id, Unit.name).filter(Unit.division_id == division_id).all()
         return {row.id: row.name for row in rows}
 
+    def units_without_on_call_shifts(self, division_id: UUID) -> set[UUID]:
+        rows = self.db.query(Unit.id).filter(Unit.division_id == division_id, Unit.has_on_call_shifts.is_(False)).all()
+        return {row.id for row in rows}
+
+    def set_unit_has_on_call_shifts(self, unit_id: UUID, has_on_call_shifts: bool) -> None:
+        """The caller commits."""
+        self.db.query(Unit).filter(Unit.id == unit_id).update({Unit.has_on_call_shifts: has_on_call_shifts})
+
     def set_unit_on_call_colors(self, division_id: UUID, colors: dict[UUID, str]) -> None:
         """Sets each listed unit's on-call color; the caller commits."""
         units = self.db.query(Unit).filter(Unit.division_id == division_id, Unit.id.in_(colors.keys())).all()

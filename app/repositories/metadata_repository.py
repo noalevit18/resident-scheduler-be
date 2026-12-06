@@ -11,4 +11,4 @@ class MetadataRepository:
 
     def get_units(self, division_id: UUID):
         units = self.session.query(UnitModel).filter(UnitModel.division_id == division_id).all()
-        return [UnitResponse.model_validate(unit) for unit in units] if units else None
+        return [UnitResponse.model_validate(unit) for unit in units]

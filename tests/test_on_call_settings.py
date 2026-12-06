@@ -54,7 +54,7 @@ def test_group_requires_a_name_and_dedupes_stations() -> None:
 
 def test_unit_settings_default_to_every_station_without_priority() -> None:
     settings = OnCallUnitSettingsWrite()
-    assert (settings.station_ids, settings.priority_station_ids) == ([], [])
+    assert (settings.has_on_call_shifts, settings.station_ids, settings.priority_station_ids) == (True, [], [])
 
 
 # --- Unit settings service (fake repository) ---
@@ -86,7 +86,17 @@ class FakeRepository:
     units: dict[UUID, str]
     coverage: dict[UUID, list[int]] = field(default_factory=dict)
     on_call_colors: dict[UUID, str] = field(default_factory=dict)
+    without_on_call_shifts: set[UUID] = field(default_factory=set)
     db: FakeDb = field(default_factory=FakeDb)
+
+    def units_without_on_call_shifts(self, division_id: UUID) -> set[UUID]:
+        return self.without_on_call_shifts
+
+    def set_unit_has_on_call_shifts(self, unit_id: UUID, has_on_call_shifts: bool) -> None:
+        if has_on_call_shifts:
+            self.without_on_call_shifts.discard(unit_id)
+        else:
+            self.without_on_call_shifts.add(unit_id)
 
     def division_unit_names(self, division_id: UUID) -> dict[UUID, str]:
         return self.units
@@ -128,6 +138,33 @@ def test_priority_takes_over_the_station_and_releases_others() -> None:
     assert repository.coverage[NICU] == [1]
     assert result.priority_station_ids == [1]
     assert repository.db.committed
+
+
+def test_a_unit_can_do_no_on_call_shifts_and_back() -> None:
+    er = FakeStation(1, "ER", priority_unit_id=NICU)
+    service, repository = _service([er])
+
+    result = service.update_unit_settings(NICU, DIVISION, OnCallUnitSettingsWrite(has_on_call_shifts=False))
+
+    assert result.has_on_call_shifts is False
+    assert er.priority_unit_id is None
+    by_unit = {settings.unit_id: settings for settings in service.get_unit_settings(DIVISION)}
+    assert (by_unit[NICU].has_on_call_shifts, by_unit[WARD].has_on_call_shifts) == (False, True)
+
+    service.update_unit_settings(NICU, DIVISION, OnCallUnitSettingsWrite())
+    assert repository.without_on_call_shifts == set()
+
+
+@pytest.mark.parametrize("data", [
+    OnCallUnitSettingsWrite(has_on_call_shifts=False, station_ids=[1]),
+    OnCallUnitSettingsWrite(has_on_call_shifts=False, priority_station_ids=[1]),
+])
+def test_a_unit_without_on_call_shifts_covers_no_station(data: OnCallUnitSettingsWrite) -> None:
+    service, repository = _service([FakeStation(1, "ER")])
+    with pytest.raises(OnCallSettingsError) as error:
+        service.update_unit_settings(NICU, DIVISION, data)
+    assert error.value.code == "on_call_unit_without_shifts_has_stations"
+    assert not repository.db.committed
 
 
 def test_priority_must_be_on_a_covered_station() -> None:

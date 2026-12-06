@@ -181,19 +181,28 @@ class OnCallSettingsService:
     def get_unit_settings(self, division_id: UUID) -> list[OnCallUnitSettingsResponse]:
         """Every unit of the division, unrestricted ones (`station_ids` empty) included."""
         coverage = self.repository.coverage_by_unit(division_id)
+        without_shifts = self.repository.units_without_on_call_shifts(division_id)
         priority: dict[UUID, list[int]] = {}
         for station in sorted(self.repository.active_stations(division_id), key=lambda s: s.id):
             if station.priority_unit_id is not None:
                 priority.setdefault(station.priority_unit_id, []).append(station.id)
         return [
             OnCallUnitSettingsResponse(
-                unit_id=unit_id, station_ids=coverage.get(unit_id, []), priority_station_ids=priority.get(unit_id, []),
+                unit_id=unit_id,
+                has_on_call_shifts=unit_id not in without_shifts,
+                station_ids=coverage.get(unit_id, []),
+                priority_station_ids=priority.get(unit_id, []),
             )
             for unit_id in self.repository.division_unit_names(division_id)
         ]
 
     def update_unit_settings(self, unit_id: UUID, division_id: UUID, data: OnCallUnitSettingsWrite) -> OnCallUnitSettingsResponse:
         validate_division_units(self.repository, division_id, [unit_id])
+        if not data.has_on_call_shifts and (data.station_ids or data.priority_station_ids):
+            raise OnCallSettingsError(
+                "on_call_unit_without_shifts_has_stations",
+                "A unit that does no on-call shifts can't cover stations or have priority on them",
+            )
         stations = active_stations_by_id(self.repository, division_id, [*data.station_ids, *data.priority_station_ids])
         if data.station_ids:
             uncovered = [stations[station_id].name for station_id in data.priority_station_ids if station_id not in data.station_ids]
@@ -205,6 +214,7 @@ class OnCallSettingsService:
 
         priority_ids = set(data.priority_station_ids)
         try:
+            self.repository.set_unit_has_on_call_shifts(unit_id, data.has_on_call_shifts)
             self.repository.replace_coverage(unit_id, data.station_ids)
             for station in stations.values():
                 if station.id in priority_ids:
@@ -218,11 +228,14 @@ class OnCallSettingsService:
             raise
         self._commit()
         logger.info(
-            "Updated on-call unit settings (unit_id=%s, station_ids=%s, priority_station_ids=%s) by %s",
-            unit_id, data.station_ids, data.priority_station_ids, get_current_user_label(),
+            "Updated on-call unit settings (unit_id=%s, has_on_call_shifts=%s, station_ids=%s, priority_station_ids=%s) by %s",
+            unit_id, data.has_on_call_shifts, data.station_ids, data.priority_station_ids, get_current_user_label(),
         )
         return OnCallUnitSettingsResponse(
-            unit_id=unit_id, station_ids=sorted(data.station_ids), priority_station_ids=sorted(priority_ids),
+            unit_id=unit_id,
+            has_on_call_shifts=data.has_on_call_shifts,
+            station_ids=sorted(data.station_ids),
+            priority_station_ids=sorted(priority_ids),
         )
 
     def update_unit_colors(self, division_id: UUID, data: OnCallUnitColorsWrite) -> OnCallUnitColorsResponse:
