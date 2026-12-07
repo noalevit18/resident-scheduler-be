@@ -1,7 +1,32 @@
+from typing import Optional
+
+from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.models.models import StaffMember
+from app.models.models import OnCallStation, StaffMember, StaffRotation, Unit
+from app.repositories.on_call_shift_repository import OnCallShiftRepository
 from app.schemas.schemas import StaffCreate
 from uuid import UUID
+
+
+def rotation_ids_in_effect(month_rotation: Optional[dict[str, list[int]]], month: str) -> list[int]:
+    """The rotation ids a member is on in `month` ("YYYY-MM"). month_rotation
+    holds only the months a rotation was set in, so a month without an entry
+    keeps the latest earlier one; an empty list (the department) ends it."""
+    set_months = [m for m in (month_rotation or {}) if m <= month]
+    if not month_rotation or not set_months:
+        return []
+    return list(month_rotation[max(set_months)] or [])
+
+
+def staff_on_call_in_stations(station_assignments: list[Optional[dict]], station_ids: set[int]) -> set[UUID]:
+    """The staff members on call in one of `station_ids`, from on-call rows'
+    {"<staff_member_id>": <on_call_station_id>} maps."""
+    return {
+        UUID(staff_member_id)
+        for assignments in station_assignments
+        for staff_member_id, station_id in (assignments or {}).items()
+        if station_id in station_ids
+    }
 
 
 class StaffRepository:
@@ -25,6 +50,90 @@ class StaffRepository:
             .all()
         )
         return {r.id for r in rows}
+
+    def _nurtured_rotations(self, unit_id: UUID) -> Optional[tuple[UUID, set[int]]]:
+        """(division id, ids of the rotations mapped to it) for nurtured unit
+        `unit_id`; None when the unit isn't nurtured or no rotation maps to it."""
+        unit = self.db.query(Unit.division_id, Unit.is_nurtured).filter(Unit.id == unit_id).first()
+        if not unit or not unit.is_nurtured:
+            return None
+        rotation_ids = {
+            row.id for row in self.db.query(StaffRotation.id).filter(
+                StaffRotation.unit_id == unit_id, StaffRotation.division_id == unit.division_id,
+            )
+        }
+        return (unit.division_id, rotation_ids) if rotation_ids else None
+
+    def _rotational_member_ids(
+        self, unit_id: UUID, month: str, candidate_ids: Optional[list[UUID]] = None,
+    ) -> set[UUID]:
+        """The staff members rotating into nurtured unit `unit_id` in `month`
+        ("YYYY-MM"): the division's other units' members whose rotation in effect
+        that month (see rotation_ids_in_effect) is mapped to the unit. Empty when
+        the unit isn't nurtured or no rotation maps to it. `candidate_ids`
+        narrows the members checked."""
+        nurtured = self._nurtured_rotations(unit_id)
+        if nurtured is None:
+            return set()
+        division_id, rotation_ids = nurtured
+        query = self.db.query(StaffMember.id, StaffMember.month_rotation).filter(
+            StaffMember.unit_id != unit_id,
+            StaffMember.unit_id.in_(select(Unit.id).where(Unit.division_id == division_id)),
+        )
+        if candidate_ids is not None:
+            query = query.filter(StaffMember.id.in_(candidate_ids))
+        return {
+            row.id for row in query
+            if rotation_ids.intersection(rotation_ids_in_effect(row.month_rotation, month))
+        }
+
+    def get_rotational_residents(self, unit_id: UUID, month: str) -> list[StaffMember]:
+        ids = self._rotational_member_ids(unit_id, month)
+        if not ids:
+            return []
+        return self.db.query(StaffMember).filter(StaffMember.id.in_(ids)).all()
+
+    def get_rotational_resident_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
+        """Which of `ids` rotate into nurtured unit `unit_id` in `month`."""
+        if not ids:
+            return set()
+        return self._rotational_member_ids(unit_id, month, ids)
+
+    def _attached_on_call_member_ids(self, unit_id: UUID, month: str) -> set[UUID]:
+        """The division's other units' staff members on call in `month` in an
+        on-call station attached to nurtured unit `unit_id` (one whose staff
+        rotation is mapped to the unit), by each unit's latest roster."""
+        nurtured = self._nurtured_rotations(unit_id)
+        if nurtured is None:
+            return set()
+        division_id, rotation_ids = nurtured
+        station_ids = {
+            row.id for row in self.db.query(OnCallStation.id).filter(
+                OnCallStation.division_id == division_id, OnCallStation.staff_rotation_id.in_(rotation_ids),
+            )
+        }
+        if not station_ids:
+            return set()
+        shifts_repository = OnCallShiftRepository(self.db)
+        other_unit_ids = [
+            row.id for row in self.db.query(Unit.id).filter(Unit.division_id == division_id, Unit.id != unit_id)
+        ]
+        return staff_on_call_in_stations(
+            [shift.station_assignments for other in other_unit_ids for shift in shifts_repository.get_by_month(other, month)],
+            station_ids,
+        )
+
+    def get_attached_on_call_residents(self, unit_id: UUID, month: str) -> list[StaffMember]:
+        ids = self._attached_on_call_member_ids(unit_id, month)
+        if not ids:
+            return []
+        return self.db.query(StaffMember).filter(StaffMember.id.in_(ids)).all()
+
+    def get_attached_on_call_resident_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
+        """Which of `ids` are on call in `month` in an on-call station attached to nurtured unit `unit_id`."""
+        if not ids:
+            return set()
+        return set(ids) & self._attached_on_call_member_ids(unit_id, month)
 
     def get_by_user_id(self, user_id: UUID, unit_id: UUID):
         return self.db.query(StaffMember).filter(StaffMember.user_id == user_id, StaffMember.unit_id == unit_id).first()

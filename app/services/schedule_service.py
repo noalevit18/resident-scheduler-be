@@ -15,6 +15,7 @@ from app.schemas.schemas import (
     ScheduleDayResponse, ScheduleHistoryResponse, ScheduleStationEntry, ScheduleStationResponse,
     StationVersionResponse,
 )
+from app.services.external_on_call_physician_service import ExternalOnCallPhysicianService, is_active_in_month
 from app.services.schedule_station_sync import merge_day
 from app.services.senior_service import SeniorService
 from app.services.staff_service import StaffService
@@ -52,6 +53,7 @@ class ScheduleService:
         constraint_repository: ConstraintRepository,
         on_call_shift_repository: OnCallShiftRepository,
         special_date_repository: SpecialDateRepository,
+        external_physician_service: ExternalOnCallPhysicianService,
     ):
         self.repository = repository
         self.station_service = station_service
@@ -60,6 +62,7 @@ class ScheduleService:
         self.constraint_repository = constraint_repository
         self.on_call_shift_repository = on_call_shift_repository
         self.special_date_repository = special_date_repository
+        self.external_physician_service = external_physician_service
 
     # --- response mapping ---
 
@@ -72,7 +75,11 @@ class ScheduleService:
             stations_by_date[row.date].append(ScheduleStationResponse(
                 id=row.id, station_id=row.station_id, custom_name=row.custom_name, display_order=row.display_order,
                 assignments=[
-                    ScheduleAssignmentEntry(staff_member_id=a.staff_member_id, is_stand_by=a.is_stand_by)
+                    ScheduleAssignmentEntry(
+                        staff_member_id=a.staff_member_id,
+                        external_physician_id=a.external_on_call_physician_id,
+                        is_stand_by=a.is_stand_by,
+                    )
                     for a in row.assignments
                 ],
             ))
@@ -142,23 +149,37 @@ class ScheduleService:
                 raise ScheduleValidationError("schedule_duplicate_date", f"Date {day.date} appears more than once")
             seen.add(day.date)
 
-    def _validate_staff(self, days: List[ScheduleDayEntry], unit_id: UUID) -> None:
+    def _validate_staff(self, days: List[ScheduleDayEntry], unit_id: UUID, month: str) -> None:
         """A staff member may sit on several stations of one day (e.g. a
         mandatory station plus optional/custom ones — the FE warns about more
         than one mandatory station); only a repeat within the same station is
-        rejected."""
+        rejected. Staff members must be the unit's own or, in a nurtured unit,
+        rotating into it this month or on call this month in an on-call station
+        attached to it; external physicians must be the unit's and active in
+        the month."""
         staff_ids = set()
+        external_ids = set()
         for day in days:
             for station in day.stations:
-                station_staff_ids = [a.staff_member_id for a in station.assignments]
-                if len(station_staff_ids) != len(set(station_staff_ids)):
+                station_staff_ids = [a.staff_member_id for a in station.assignments if a.staff_member_id]
+                station_external_ids = [a.external_physician_id for a in station.assignments if a.external_physician_id]
+                if (len(station_staff_ids) != len(set(station_staff_ids))
+                        or len(station_external_ids) != len(set(station_external_ids))):
                     raise ScheduleValidationError(
                         "schedule_duplicate_assignment",
-                        f"A staff member is assigned more than once to the same station on {day.date}",
+                        f"Someone is assigned more than once to the same station on {day.date}",
                     )
                 staff_ids.update(station_staff_ids)
-        if staff_ids - self.staff_service.get_unit_member_ids(list(staff_ids), unit_id):
+                external_ids.update(station_external_ids)
+        if staff_ids - self.staff_service.get_schedule_member_ids(list(staff_ids), unit_id, month):
             raise ScheduleValidationError("schedule_staff_member_not_found", "One or more staff members are not in this unit")
+        if external_ids:
+            physicians = self.external_physician_service.get_by_ids(list(external_ids), unit_id)
+            if any(i not in physicians or not is_active_in_month(physicians[i], month) for i in external_ids):
+                raise ScheduleValidationError(
+                    "schedule_external_physician_not_found",
+                    "One or more external physicians are not in this unit or not active this month",
+                )
 
     def _validate_stations(self, days: List[ScheduleDayEntry], unit_id: UUID) -> dict:
         """Returns {station_id: Station} for the referenced configured stations."""
@@ -261,7 +282,7 @@ class ScheduleService:
         self, unit_id: UUID, month: str, data: MonthlyScheduleUpdate, created_by: Optional[UUID],
     ) -> MonthlyScheduleResponse:
         self._validate_days_in_month(data.days, month)
-        self._validate_staff(data.days, unit_id)
+        self._validate_staff(data.days, unit_id, month)
         stations = self._validate_stations(data.days, unit_id)
         self._validate_seniors(data.days, unit_id)
         pins = self._resolve_pins(unit_id, month, set(stations))

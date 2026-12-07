@@ -85,7 +85,8 @@ class ConstraintService:
         if type_ids - existing_type_ids:
             raise ValueError("Constraint type not found")
 
-        existing_staff_ids = self.staff_service.get_unit_member_ids(list(staff_ids), unit_id)
+        # In a nurtured unit, the residents rotating into it that month take constraints there too.
+        existing_staff_ids = self.staff_service.get_unit_member_ids(list(staff_ids), unit_id, month)
         if staff_ids - existing_staff_ids:
             raise ValueError("Staff member not found")
 

@@ -188,7 +188,11 @@ def get_schedule_service(
     constraint_repo: ConstraintRepository = Depends(get_constraint_repository),
     on_call_shift_repo: OnCallShiftRepository = Depends(get_on_call_shift_repository),
     special_date_repo: SpecialDateRepository = Depends(get_special_date_repository),
-): return ScheduleService(repo, station_service, staff_service, senior_service, constraint_repo, on_call_shift_repo, special_date_repo)
+    external_physician_service: ExternalOnCallPhysicianService = Depends(get_external_on_call_physician_service),
+): return ScheduleService(
+    repo, station_service, staff_service, senior_service, constraint_repo, on_call_shift_repo, special_date_repo,
+    external_physician_service,
+)
 def get_metadata_service(repo: MetadataRepository = Depends(get_metadata_repository)): return MetadataService(repo)
 def get_certification_service(repo: StaffCertificationRepository = Depends(get_certification_repository)): return StaffCertificationService(repo)
 def get_staff_rotation_service(repo: StaffRotationRepository = Depends(get_staff_rotation_repository)): return StaffRotationService(repo)

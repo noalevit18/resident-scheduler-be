@@ -119,6 +119,7 @@ class Unit(Base):
     __table_args__ = (
         UniqueConstraint("division_id", "name", name="units_division_id_name_key"),
         Index("idx_units_division_id", "division_id"),
+        CheckConstraint("min_rotational_residents >= 0", name="units_min_rotational_residents_check"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
@@ -131,6 +132,15 @@ class Unit(Base):
     )
     # The unit's "#rrggbb" color in the on-call schedule's export; null until an admin picks one.
     on_call_color: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # A nurtured unit (e.g. NICU, ICU, ER) contains the residents whose rotation that month 
+    # maps to it, in addition to its own staff and physicians. Set in the DB only.
+    is_nurtured: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    # False: the unit's staff do no on-call shifts in any station (e.g. an ER's non-resident day staff); its
+    # external on-call physicians still do. Set in the on-call settings.
+    has_on_call_shifts: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
+    # Nurtured units: the fewest rotational residents that must be present in the
+    # unit every day (not on vacation, on-call before/after, etc.). Null = no minimum.
+    min_rotational_residents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -143,6 +153,11 @@ class StaffRotation(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     division_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("divisions.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
+    # The nurtured unit this rotation staffs: residents in this rotation in a month
+    # appear in that unit's daily schedule. Several rotations may map to one unit.
+    unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("units.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -873,13 +888,26 @@ class ScheduleStation(Base):
 
 
 class ScheduleAssignment(Base):
+    """One person on one schedule station: a staff member or an external
+    physician (exactly one of the two)."""
     __tablename__ = "schedule_assignments"
     __table_args__ = (
         UniqueConstraint("schedule_station_id", "staff_member_id", name="schedule_assignments_station_staff_member_key"),
+        UniqueConstraint(
+            "schedule_station_id", "external_on_call_physician_id",
+            name="schedule_assignments_station_external_physician_key",
+        ),
+        CheckConstraint(
+            "(staff_member_id IS NULL) <> (external_on_call_physician_id IS NULL)",
+            name="schedule_assignments_one_assignee_check",
+        ),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     schedule_station_id: Mapped[int] = mapped_column(Integer, ForeignKey("schedule_stations.id", ondelete="CASCADE"), nullable=False, index=True)
-    staff_member_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("staff_members.id", ondelete="RESTRICT"), nullable=False)
+    staff_member_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("staff_members.id", ondelete="RESTRICT"), nullable=True)
+    external_on_call_physician_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("external_on_call_physicians.id", ondelete="RESTRICT"), nullable=True,
+    )
     is_stand_by: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
 
     schedule_station: Mapped["ScheduleStation"] = relationship("ScheduleStation", back_populates="assignments")
