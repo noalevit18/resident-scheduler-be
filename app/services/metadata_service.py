@@ -1,10 +1,12 @@
+from uuid import UUID
+
 from app.repositories.metadata_repository import MetadataRepository
 
 class MetadataService:
     def __init__(self, repository: MetadataRepository):
         self.repository = repository
 
-    def get_division_metadata(self, division_id: str):
+    def get_division_metadata(self, division_id: UUID):
         units = self.repository.get_units(division_id=division_id)
 
         return {

@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app.models.models import ExternalOnCallPhysician, StaffMemberOnCallSubmission
+from app.models.models import ExternalOnCallPhysician, OnCallVersionKind, StaffMemberOnCallSubmission
 from app.repositories.on_call_submission_repository import OnCallSubmitter
 from app.schemas.schemas import MonthlyOnCallShiftsUpdate, OnCallShiftEntry
 from app.services.authorization_service import AuthorizationError
@@ -200,6 +200,26 @@ def test_pull_includes_external_physicians_submissions_and_comments() -> None:
     assert (entry.date, entry.preference, entry.staff_member_ids) == (day, 2, [staff_id, external_id])
     [comments] = result["user_comments"]
     assert comments.staff_member_id == external_id
+    assert result["version"] == 1
+
+
+def test_constraints_carry_their_entitys_latest_version() -> None:
+    versions = FakeVersionRepository()
+    service = OnCallConstraintService(
+        SimpleNamespace(get_by_month=lambda *args: [], get_by_version=lambda *args: []),  # type: ignore[arg-type]
+        SimpleNamespace(get_by_unit_month=lambda *args: []),  # type: ignore[arg-type]
+        SimpleNamespace(),  # type: ignore[arg-type]
+        SimpleNamespace(),  # type: ignore[arg-type]
+        SimpleNamespace(),  # type: ignore[arg-type]
+        SimpleNamespace(),  # type: ignore[arg-type]
+        versions,  # type: ignore[arg-type]
+    )
+    assert service.get_monthly_constraints(UNIT, MONTH)["version"] == 0
+    # Version 1 saved the unit's constraints (emptied: no rows), 2 another unit's, 3 only the unit's roster.
+    for unit_id, kind in [(UNIT, OnCallVersionKind.CONSTRAINTS), (uuid4(), OnCallVersionKind.CONSTRAINTS), (UNIT, OnCallVersionKind.ROSTER)]:
+        versions.transaction(versions.division_id, MONTH, None, lambda row: versions.record(row, unit_id, kind))
+    assert service.get_monthly_constraints(UNIT, MONTH)["version"] == 1
+    assert [service.get_monthly_constraints(UNIT, MONTH, at)["version"] for at in (0, 1, 3)] == [0, 1, 1]
 
 
 def _shift_service(
@@ -222,7 +242,8 @@ def _shift_service(
 
 
 def test_shifts_are_saved_under_a_shared_version() -> None:
-    staff_id, saved, versions = uuid4(), {}, FakeVersionRepository()
+    staff_id, versions = uuid4(), FakeVersionRepository()
+    saved: dict[str, Any] = {}
     _shift_service({staff_id}, set(), open_to_external=False, saved=saved, versions=versions).update_monthly_shifts(
         UNIT, versions.division_id, MONTH, _shifts(staff_id), None,
     )

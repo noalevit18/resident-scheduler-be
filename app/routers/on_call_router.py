@@ -25,12 +25,11 @@ from app.schemas.schemas import (
     OnCallSchedulingSave,
     OnCallSchedulingSaveResponse,
     OnCallSchedulingHistoryResponse,
-    SubmissionWindowUpdate,
-    SubmissionWindowResponse,
+    UserResponse,
 )
 from app.services.on_call_shift_service import OnCallShiftService, OnCallStationDivisionMismatchError
 from app.services.on_call_day_station_service import OnCallDayStationError, OnCallDayStationService
-from app.services.on_call_scheduling_service import OnCallSchedulingService
+from app.services.on_call_scheduling_service import OnCallSchedulingService, OnCallUnitScopeError
 from app.services.on_call_day_note_service import OnCallDayNoteError, OnCallDayNoteService
 from app.services.on_call_station_service import OnCallStationService, OnCallStationNameConflictError
 from app.services.on_call_settings_service import (
@@ -38,8 +37,9 @@ from app.services.on_call_settings_service import (
     OnCallSettingsError,
     OnCallSettingsService,
 )
+from app.services.on_call_privacy_service import OnCallPrivacyService
 from app.services.unit_service import UnitService
-from app.services.authorization_service import AuthorizationService, AuthorizationError
+from app.services.authorization_service import DIVISION_ADMIN_ROLES, AuthorizationService, AuthorizationError
 from app.repositories.on_call_shift_repository import MONTH_PATTERN, OnCallVersionConflictError
 from app.dependencies import (
     get_on_call_shift_service,
@@ -48,6 +48,7 @@ from app.dependencies import (
     get_on_call_scheduling_service,
     get_on_call_station_service,
     get_on_call_settings_service,
+    get_on_call_privacy_service,
     get_unit_service,
     get_authorization_service,
 )
@@ -68,6 +69,21 @@ def _division_id_for_unit(unit_id: UUID, unit_service: UnitService) -> UUID:
     return unit["division_id"]
 
 
+def _authorize_unit_on_call_write(
+    user: UserResponse, unit_id: UUID, authz: AuthorizationService, unit_service: UnitService,
+    settings_service: OnCallSettingsService,
+) -> UUID:
+    """Who may change a unit's on-call roster: any admin of its division when the division handles
+    on-call as a whole; only the unit's own admins when it's handled per unit. Returns the unit's division."""
+    authz.require_admin_role(user)
+    division_id = _division_id_for_unit(unit_id, unit_service)
+    if settings_service.is_unit_scoped(division_id):
+        authz.authorize_unit(user, unit_id)
+    else:
+        authz.authorize_division(user, division_id)
+    return division_id
+
+
 def _current_user_division_id(user, authz: AuthorizationService) -> UUID:
     division_id = authz.user_division_id(user)
     if not division_id:
@@ -80,31 +96,39 @@ def _current_user_division_id(user, authz: AuthorizationService) -> UUID:
 def get_on_call_shifts(
     unit_id: UUID, month: str, version: int | None = None,
     service: OnCallShiftService = Depends(get_on_call_shift_service),
+    privacy_service: OnCallPrivacyService = Depends(get_on_call_privacy_service),
+    unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
+    """The unit's roster — only what nurtured units need of it when the unit is hidden from the user."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
-    return service.get_monthly(unit_id, month, version)
+    division_id = _division_id_for_unit(unit_id, unit_service)
+    rosters = {unit_id: service.get_monthly(unit_id, month, version)}
+    return privacy_service.filter_rosters(user, division_id, month, rosters)[unit_id]
 
 
 @router.get("/residentUnits", response_model=dict[UUID, MonthlyOnCallShiftsResponse])
 def get_resident_units_on_call_shifts(
     division_id: UUID, month: str,
     service: OnCallShiftService = Depends(get_on_call_shift_service),
+    privacy_service: OnCallPrivacyService = Depends(get_on_call_privacy_service),
     unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """The latest on-call shifts of every active residents unit of the division, by unit — one request for them all."""
+    """The latest on-call shifts of every active residents unit of the division, by unit — one request for them all.
+    Units hidden from the user are filtered as in GET /onCall."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division(user, division_id)
-    return {
+    rosters = {
         unit_id: service.get_monthly(unit_id, month, None)
         for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
     }
+    return privacy_service.filter_rosters(user, division_id, month, rosters)
 
 
 @router.post("", response_model=MonthlyOnCallShiftsResponse)
@@ -113,16 +137,14 @@ def update_on_call_shifts(
     month: str,
     data: MonthlyOnCallShiftsUpdate,
     service: OnCallShiftService = Depends(get_on_call_shift_service),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
     unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    # The on-call roster is shared by the division's units, so any of its admins may edit every unit's roster.
-    division_id = _division_id_for_unit(unit_id, unit_service)
-    authz.authorize_division(user, division_id)
-    authz.require_admin_role(user)
+    division_id = _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     try:
         return service.update_monthly_shifts(unit_id, division_id, month, data, user.id)
     except OnCallVersionConflictError as e:
@@ -274,13 +296,14 @@ def get_on_call_shift_history(
 def publish_on_call_version(
     unit_id: UUID, month: str, version: int,
     service: OnCallShiftService = Depends(get_on_call_shift_service),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit(user, unit_id)
-    authz.require_admin_role(user)
+    _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     try:
         return service.publish_version(unit_id, month, version, user.id)
     except ValueError as e:
@@ -312,25 +335,29 @@ def save_on_call_scheduling(
     month: str,
     data: OnCallSchedulingSave,
     service: OnCallSchedulingService = Depends(get_on_call_scheduling_service),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
     unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
     """Saves the page as one new version of `unit_id`'s division+month — all of it or none. Any admin of the division
-    may save its rosters and day stations; the constraints need the admin of their unit."""
+    may save its rosters and day stations; the constraints need the admin of their unit. When the division handles
+    on-call per unit, only `unit_id`'s admins may save, and the constraints must be `unit_id`'s; so must the rosters,
+    except for division admins and owners, who may save any units' rosters of the division at once. The day stations
+    may be any unit's, as stations are transferred between units."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.require_admin_role(user)
-    division_id = _division_id_for_unit(unit_id, unit_service)
-    authz.authorize_division(user, division_id)
+    division_id = _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     if data.constraints:
         authz.authorize_unit(user, data.constraints.unit_id)
         authz.authorize_account(user, data.account_id)
     try:
-        return service.save(division_id, month, data, user.id)
+        return service.save(
+            unit_id, division_id, month, data, user.id, may_save_any_units_roster=user.role in DIVISION_ADMIN_ROLES,
+        )
     except OnCallVersionConflictError as e:
         return _conflict_response(e)
-    except (OnCallStationDivisionMismatchError, OnCallDayStationError) as e:
+    except (OnCallStationDivisionMismatchError, OnCallDayStationError, OnCallUnitScopeError) as e:
         return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
     except ValueError as e:
         return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": "invalid_on_call_scheduling", "message": str(e)})
@@ -340,33 +367,36 @@ def save_on_call_scheduling(
 def get_on_call_scheduling_history(
     unit_id: UUID, month: str,
     service: OnCallSchedulingService = Depends(get_on_call_scheduling_service),
+    privacy_service: OnCallPrivacyService = Depends(get_on_call_privacy_service),
     unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """Every shared version of `unit_id`'s division+month, newest first."""
+    """Every shared version of `unit_id`'s division+month, newest first — only what was saved for `unit_id` when the
+    division handles on-call per unit. Refused for a unit hidden from the user."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
-    return service.get_history(_division_id_for_unit(unit_id, unit_service), month)
+    division_id = _division_id_for_unit(unit_id, unit_service)
+    privacy_service.require_visible(user, unit_id, division_id)
+    return service.get_history(unit_id, division_id, month)
 
 
 @router.post("/scheduling/history/{version}/unpublish", status_code=status.HTTP_204_NO_CONTENT)
 def unpublish_on_call_scheduling_version(
     unit_id: UUID, month: str, version: int,
     service: OnCallSchedulingService = Depends(get_on_call_scheduling_service),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
     unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """Unpublishes every roster the version published."""
+    """Unpublishes every roster the version published — only `unit_id`'s when the division handles on-call per unit."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.require_admin_role(user)
-    division_id = _division_id_for_unit(unit_id, unit_service)
-    authz.authorize_division(user, division_id)
+    division_id = _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     try:
-        service.unpublish(division_id, month, version)
+        service.unpublish(unit_id, division_id, month, version)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
@@ -537,9 +567,17 @@ def replace_on_call_general_settings(
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
+    """Any admin may, but changing the scheduling scope or whether units view each other needs a division admin: they
+    decide what unit admins may do with each other's units."""
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.require_admin_role(user)
     division_id = _current_user_division_id(user, authz)
+    current = service.get_general_settings(division_id)
+    if (
+        data.scheduling_scope not in (None, current.scheduling_scope)
+        or data.units_can_view_each_other not in (None, current.units_can_view_each_other)
+    ):
+        authz.require_division_admin_role(user)
     return service.update_general_settings(division_id, data)
 
 

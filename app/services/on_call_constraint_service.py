@@ -47,13 +47,16 @@ class OnCallConstraintService:
     def get_monthly_constraints(self, unit_id: UUID, month: str, version: Optional[int] = None):
         """The month's constraints — as of the shared on-call scheduling `version` when given (its latest version at
         or below it; none if nothing was saved by then), else the latest."""
+        resolved = self.version_repository.resolve(unit_id, month, OnCallVersionKind.CONSTRAINTS, version)
         if version is not None:
-            resolved = self.version_repository.resolve(unit_id, month, OnCallVersionKind.CONSTRAINTS, version)
             rows = self.repository.get_by_version(unit_id, month, resolved) if resolved else []
         else:
             rows = self.repository.get_by_month(unit_id, month)
         submissions = self.submission_repository.get_by_unit_month(unit_id, month)
-        return {"constraints": rows, "user_comments": get_users_comments(submissions, lambda s: s.submitter_id)}
+        return {
+            "constraints": rows, "user_comments": get_users_comments(submissions, lambda s: s.submitter_id),
+            "version": resolved or 0,
+        }
 
     def get_version_history(self, unit_id: UUID, month: str):
         return self.repository.get_version_history(unit_id, month)
@@ -157,12 +160,14 @@ class OnCallConstraintService:
                     target.append(staff_id)
             submitted_ids_by_key[key] = list(staff_ids)
 
+        pulled_version: list[int] = []
         entries = [
             OnCallConstraintEntry(date=entry_date, type_id=type_id, preference=preference, staff_member_ids=staff_ids)
             for (type_id, preference, entry_date), staff_ids in merged.items()
         ]
 
         def write(version_row: OnCallSchedulingVersion):
+            pulled_version.append(version_row.version)
             written = self.repository.save_entries_snapshot(
                 unit_id, month, entries, created_by, version_row.version, carry_forward_untouched=False,
                 submitted_staff_member_ids_by_key=submitted_ids_by_key,
@@ -176,4 +181,7 @@ class OnCallConstraintService:
             "Pulled %d submission-derived entries into on-call constraints (unit_id=%s, month=%s) by %s",
             len(rows), unit_id, month, get_current_user_label(),
         )
-        return {"constraints": rows, "user_comments": get_users_comments(submissions, lambda s: s.submitter_id)}
+        return {
+            "constraints": rows, "user_comments": get_users_comments(submissions, lambda s: s.submitter_id),
+            "version": pulled_version[0],
+        }

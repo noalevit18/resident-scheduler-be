@@ -17,6 +17,10 @@ class UnitService:
         logger.info("Resolved %d active resident units (division_id=%s)", len(unit_ids), division_id)
         return unit_ids
 
+    def get_nurtured_by_unit(self, division_id: UUID) -> dict[UUID, bool]:
+        """Whether each of the division's units is nurtured."""
+        return self.repository.get_nurtured_by_unit(division_id)
+
     def get_unit_details(self, unit_id: UUID):
         unit = self.repository.get_by_id(unit_id)
         if not unit:

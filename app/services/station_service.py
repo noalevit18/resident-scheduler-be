@@ -238,7 +238,7 @@ class StationService:
         self._validate_prefer_day_before_on_call(changed.get("prefer_day_before_on_call", base_config["prefer_day_before_on_call"]), on_call_ids)
 
         self.repository.apply_fields(station, {k: v for k, v in sent.items() if k in GLOBAL_STATION_FIELDS})
-        if changed:
+        if changed and data.effective_from is not None:  # always set when changed: checked above
             self.repository.write_version(station, data.effective_from, {**base_config, **changed}, created_by)
             self._apply_to_later_versions(station, versions, data.effective_from, changed, created_by)
             if changed.get("is_default"):

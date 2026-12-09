@@ -24,6 +24,9 @@ class OnCallSchedulingVersionRepository:
     def division_of(self, unit_id: UUID) -> Optional[UUID]:
         return self.db.query(Unit.division_id).filter(Unit.id == unit_id).scalar()
 
+    def unit_name(self, unit_id: UUID) -> Optional[str]:
+        return self.db.query(Unit.name).filter(Unit.id == unit_id).scalar()
+
     def _allocate(self, division_id: UUID, month: str, created_by: Optional[UUID]) -> OnCallSchedulingVersion:
         """Inserts the division+month's next version. Locking the latest row serializes concurrent saves; two
         racing first-ever saves collide on the unique key instead."""
@@ -65,19 +68,21 @@ class OnCallSchedulingVersionRepository:
         logger.info("Saved on-call scheduling version %d (division_id=%s, month=%s)", version, division_id, month)
         return result
 
-    def resolve(self, unit_id: UUID, month: str, kind: OnCallVersionKind, at_most: int) -> Optional[int]:
-        """The unit's latest version of `kind` at or below `at_most`, or None if none was saved by then."""
-        return (
+    def resolve(self, unit_id: UUID, month: str, kind: OnCallVersionKind, at_most: Optional[int]) -> Optional[int]:
+        """The unit's latest version of `kind` at or below `at_most` (with None, of all), or None if none was saved
+        by then."""
+        query = (
             self.db.query(func.max(OnCallSchedulingVersion.version))
             .join(OnCallSchedulingVersionEntity, OnCallSchedulingVersionEntity.scheduling_version_id == OnCallSchedulingVersion.id)
             .filter(
                 OnCallSchedulingVersionEntity.unit_id == unit_id,
                 OnCallSchedulingVersionEntity.kind == kind,
                 OnCallSchedulingVersion.month == month,
-                OnCallSchedulingVersion.version <= at_most,
             )
-            .scalar()
         )
+        if at_most is not None:
+            query = query.filter(OnCallSchedulingVersion.version <= at_most)
+        return query.scalar()
 
     def get_history(self, division_id: UUID, month: str) -> list[OnCallSchedulingVersion]:
         """Every version of the division+month with what it wrote, newest first."""

@@ -57,14 +57,14 @@ class SpecialDateRepository:
                 obj = existing_by_date.get(entry.date)
                 if obj:
                     obj.label = entry.label
-                    obj.type = entry.type
+                    obj.type = SpecialDateType(entry.type.value)
                     obj.updated_by = update_user_id
                 else:
                     self.db.add(SpecialDate(
                         account_id=account_id,
                         date=entry.date,
                         label=entry.label,
-                        type=entry.type,
+                        type=SpecialDateType(entry.type.value),
                         created_by=update_user_id,
                         updated_by=update_user_id,
                     ))

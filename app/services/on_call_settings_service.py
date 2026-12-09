@@ -5,11 +5,18 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 
 from app.context import get_current_user_label
-from app.models.models import OnCallDistributionMode, OnCallDivisionSettings, OnCallStation, OnCallStationGroup
+from app.models.models import (
+    OnCallDistributionMode,
+    OnCallDivisionSettings,
+    OnCallSchedulingScope,
+    OnCallStation,
+    OnCallStationGroup,
+)
 from app.repositories.on_call_settings_repository import OnCallSettingsRepository
 from app.schemas.schemas import (
     OnCallGeneralSettingsResponse,
     OnCallGeneralSettingsWrite,
+    OnCallSchedulingScope as OnCallSchedulingScopeSchema,
     OnCallStationGroupWrite,
     OnCallUnitColorsResponse,
     OnCallUnitColorsWrite,
@@ -103,20 +110,40 @@ class OnCallSettingsService:
         settings = self.repository.get_division_settings(division_id)
         if settings is None:
             return OnCallGeneralSettingsResponse()
-        return OnCallGeneralSettingsResponse(shift_length_hours=settings.shift_length_hours)
+        return self._general_settings_response(settings)
 
     def update_general_settings(self, division_id: UUID, data: OnCallGeneralSettingsWrite) -> OnCallGeneralSettingsResponse:
         settings = self.repository.get_division_settings(division_id)
         if settings is None:
-            settings = OnCallDivisionSettings(division_id=division_id)
+            settings = OnCallDivisionSettings(
+                division_id=division_id, scheduling_scope=OnCallSchedulingScope.DIVISION, units_can_view_each_other=True,
+            )
             self.repository.add_division_settings(settings)
         settings.shift_length_hours = data.shift_length_hours
+        if data.scheduling_scope is not None:
+            settings.scheduling_scope = OnCallSchedulingScope(data.scheduling_scope.value)
+        if data.units_can_view_each_other is not None:
+            settings.units_can_view_each_other = data.units_can_view_each_other
         self.repository.db.commit()
         logger.info(
-            "Updated on-call general settings (division_id=%s, shift_length_hours=%s) by %s",
-            division_id, data.shift_length_hours, get_current_user_label(),
+            "Updated on-call general settings (division_id=%s, shift_length_hours=%s, scheduling_scope=%s, "
+            "units_can_view_each_other=%s) by %s",
+            division_id, settings.shift_length_hours, settings.scheduling_scope.value,
+            settings.units_can_view_each_other, get_current_user_label(),
         )
-        return OnCallGeneralSettingsResponse(shift_length_hours=settings.shift_length_hours)
+        return self._general_settings_response(settings)
+
+    def is_unit_scoped(self, division_id: UUID) -> bool:
+        """Whether the division handles on-call per unit, rather than as a whole."""
+        return self.get_general_settings(division_id).scheduling_scope.value == OnCallSchedulingScope.UNIT.value
+
+    @staticmethod
+    def _general_settings_response(settings: OnCallDivisionSettings) -> OnCallGeneralSettingsResponse:
+        return OnCallGeneralSettingsResponse(
+            shift_length_hours=settings.shift_length_hours,
+            scheduling_scope=OnCallSchedulingScopeSchema(settings.scheduling_scope.value),
+            units_can_view_each_other=settings.units_can_view_each_other,
+        )
 
     # --- Groups ---
 

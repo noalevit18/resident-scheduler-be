@@ -81,7 +81,9 @@ class OnCallSubmissionService:
         if is_admin:
             if staff_member_id is not None:
                 self.staff_service.get_staff_member(staff_member_id, unit_id)  # raises ValueError if not in this unit
-            elif not self.external_physician_service.get_by_ids([external_physician_id], unit_id):
+            elif external_physician_id is not None and not self.external_physician_service.get_by_ids(
+                [external_physician_id], unit_id,
+            ):
                 raise ValueError("External physician not found")
         elif self._resolve_self(unit_id, month, current_user) != target:
             raise AuthorizationError("You can only view your own submission")
@@ -112,11 +114,12 @@ class OnCallSubmissionService:
             raise ValueError("Only one general-comment entry (date=null) is allowed per request")
 
         dated_entries = [e for e in data.entries if e.date is not None]
-        if len({e.date for e in dated_entries}) != len(dated_entries):
+        dates = [e.date for e in data.entries if e.date is not None]
+        if len(set(dates)) != len(dates):
             raise ValueError("Only one on-call entry is allowed per date")
-        for entry in dated_entries:
-            if entry.date.strftime("%Y-%m") != month:
-                raise ValueError(f"Entry date {entry.date} is not in month {month}")
+        for entry_date in dates:
+            if entry_date.strftime("%Y-%m") != month:
+                raise ValueError(f"Entry date {entry_date} is not in month {month}")
 
         if any(e.preference is not None or e.constraint_type_id is not None for e in dated_entries):
             self.submission_metadata_service.assert_window_open(unit_id, month, SubmissionScope.ON_CALL)
