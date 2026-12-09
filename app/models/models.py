@@ -228,12 +228,24 @@ class OnCallStationGroup(Base):
         return [station.id for station in self.stations if not station.is_deleted]
 
 
+class OnCallSchedulingScope(str, enum.Enum):
+    """What an on-call save, publish and history cover: the whole division, or a single unit."""
+    DIVISION = "division"
+    UNIT = "unit"
+
+
 class OnCallDivisionSettings(Base):
     """General on-call settings of a division. A division without a row uses
     the defaults."""
     __tablename__ = "on_call_division_settings"
     division_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("divisions.id", ondelete="CASCADE"), primary_key=True)
     shift_length_hours: Mapped[int] = mapped_column(Integer, default=24, server_default=text("24"), nullable=False)
+    scheduling_scope: Mapped[OnCallSchedulingScope] = mapped_column(
+        SQLEnum(OnCallSchedulingScope, name="on_call_scheduling_scope"),
+        default=OnCallSchedulingScope.DIVISION, server_default="DIVISION", nullable=False,
+    )
+    # False: a unit's on-call roster is hidden from the division's other units (see OnCallPrivacyService).
+    units_can_view_each_other: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 

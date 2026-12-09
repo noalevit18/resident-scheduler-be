@@ -89,6 +89,11 @@ class OnCallDistributionMode(str, enum.Enum):
     MANUAL = "manual"
 
 
+class OnCallSchedulingScope(str, enum.Enum):
+    DIVISION = "division"
+    UNIT = "unit"
+
+
 class UnitMode(str, enum.Enum):
     residents = "residents"
     nursing = "nursing"
@@ -595,13 +600,18 @@ ON_CALL_SHIFT_LENGTH_MAX_HOURS = 48
 
 
 class OnCallGeneralSettingsWrite(SnakeCaseModel):
-    """The division's general on-call settings, replaced as a whole."""
+    """The division's general on-call settings."""
     # How long an on-call shift lasts, in hours (e.g. 21 or 26).
     shift_length_hours: int = Field(..., ge=1, le=ON_CALL_SHIFT_LENGTH_MAX_HOURS)
+    # Absent keeps the saved value, for both.
+    scheduling_scope: Optional[OnCallSchedulingScope] = None
+    units_can_view_each_other: Optional[bool] = None
 
 
 class OnCallGeneralSettingsResponse(SnakeCaseModel):
     shift_length_hours: int = ON_CALL_SHIFT_LENGTH_DEFAULT_HOURS
+    scheduling_scope: OnCallSchedulingScope = OnCallSchedulingScope.DIVISION
+    units_can_view_each_other: bool = True
 
 
 # ==========================================
@@ -765,7 +775,8 @@ class ScheduleStationResponse(ScheduleStationEntry):
 
 
 class ScheduleDayResponse(ScheduleDayEntry):
-    stations: List[ScheduleStationResponse] = Field(default_factory=list)
+    # Narrows the stations to their response form; safe, as responses are never mutated as entries.
+    stations: List[ScheduleStationResponse] = Field(default_factory=list)  # type: ignore[assignment]
 
 
 class ScheduleHistoryResponse(SnakeCaseModel):
@@ -904,6 +915,9 @@ class OnCallShiftResponse(SnakeCaseModel):
     date: date
     station_assignments: Dict[UUID, int]
     submitted_assignments: Dict[UUID, int] = Field(default_factory=dict)
+    # On-call station id -> how many of its residents were left out of station_assignments because the unit is hidden
+    # from the viewer (see OnCallPrivacyService).
+    hidden_assignments: Dict[int, int] = Field(default_factory=dict)
     version: int
     created_at: datetime
     created_by: Optional[UUID] = None
@@ -978,7 +992,8 @@ class ConstraintTypeResponse(ConstraintType):
     id: int
     account_id: UUID
     scope: ConstraintTypeScope = ConstraintTypeScope.schedule
-    color: Optional[ConstraintTypeColor] = None
+    # Stored types may have no color, though a new one must be given one.
+    color: Optional[ConstraintTypeColor] = None  # type: ignore[assignment]
     created_at: datetime
     updated_at: datetime
     is_deleted: bool = False
@@ -1126,6 +1141,8 @@ class MonthlyConstraintsResponse(SnakeCaseModel):
 class MonthlyOnCallConstraintsResponse(SnakeCaseModel):
     constraints: List[OnCallConstraintResponse]
     user_comments: List[ConstraintUserComments]
+    # The unit's on-call constraints version these are (0: none saved yet) — what a save's `base_version` names.
+    version: int = 0
 
 
 class PullSubmissionsResponse(SnakeCaseModel):
@@ -1357,19 +1374,25 @@ class UserResponse(User):
 
 # --- Shared on-call scheduling versions: one save of the scheduling page ---
 
-class OnCallSchedulingConstraintsWrite(SnakeCaseModel):
+class OnCallSchedulingEntityWrite(SnakeCaseModel):
+    """One unit's entity (constraints, roster or day stations) in a scheduling save. `base_version` is the version
+    of it the client loaded (the `version` its GET returned; 0 when nothing was saved yet): the save is refused with
+    409 on_call_version_conflict when it's no longer the latest. Omit it to overwrite regardless."""
     unit_id: UUID
+    base_version: Optional[int] = Field(None, ge=0)
+
+
+class OnCallSchedulingConstraintsWrite(OnCallSchedulingEntityWrite):
     entries: List[OnCallConstraintEntry]
 
 
-class OnCallSchedulingRosterWrite(SnakeCaseModel):
+class OnCallSchedulingRosterWrite(OnCallSchedulingEntityWrite):
     """A unit's complete month (see MonthlyOnCallShiftsUpdate)."""
-    unit_id: UUID
     entries: List[OnCallShiftEntry] = Field(default_factory=list)
 
 
-class OnCallSchedulingDayStationsWrite(OnCallDayStationsWrite):
-    unit_id: UUID
+class OnCallSchedulingDayStationsWrite(OnCallDayStationsWrite, OnCallSchedulingEntityWrite):
+    pass
 
 
 class OnCallSchedulingSave(SnakeCaseModel):

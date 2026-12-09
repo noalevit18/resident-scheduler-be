@@ -29,7 +29,7 @@ class FakeAuthz:
 
 
 class FakeUnitService:
-    def get_active_resident_unit_ids(self, division_id: UUID) -> list[UUID]:
+    def get_active_resident_mode_unit_ids(self, division_id: UUID) -> list[UUID]:
         return [NICU, WARD]
 
 

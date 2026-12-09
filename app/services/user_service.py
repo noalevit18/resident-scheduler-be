@@ -13,7 +13,10 @@ from uuid import UUID
 logger = logging.getLogger(__name__)
 
 class UserService:
-    def __init__(self, repository: UserRepository, unit_service: UnitService = None, division_service: DivisionService = None):
+    def __init__(
+        self, repository: UserRepository, unit_service: Optional[UnitService] = None,
+        division_service: Optional[DivisionService] = None,
+    ):
         self.repository = repository
         self.unit_service = unit_service
         self.division_service = division_service

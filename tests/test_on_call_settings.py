@@ -1,3 +1,4 @@
+from datetime import date
 from dataclasses import dataclass, field
 from typing import Optional
 from uuid import UUID, uuid4
@@ -239,7 +240,7 @@ def test_station_rotation_order_is_deduped_and_date_parsed() -> None:
         "rotationUnitIds": [str(second), str(first), str(second)],
     })
     assert station.rotation_unit_ids == [second, first]
-    assert station.rotation_start_date.isoformat() == "2026-11-01"
+    assert station.rotation_start_date == date(2026, 11, 1)
 
 
 def test_update_rejects_null_rotation_fields() -> None:
@@ -352,6 +353,46 @@ def test_general_settings_default_then_saved() -> None:
     assert saved.shift_length_hours == 21
     assert service.get_general_settings(DIVISION).shift_length_hours == 21
     assert repository.db.committed
+
+
+def test_scheduling_scope_defaults_to_division_also_on_a_first_save_without_it() -> None:
+    service = OnCallSettingsService(FakeGeneralRepository())  # type: ignore[arg-type]
+    assert service.get_general_settings(DIVISION).model_dump(mode="json")["scheduling_scope"] == "division"
+    assert not service.is_unit_scoped(DIVISION)
+
+    saved = service.update_general_settings(DIVISION, OnCallGeneralSettingsWrite(shift_length_hours=21))
+    assert saved.scheduling_scope.value == "division"
+
+
+def test_scheduling_scope_is_saved_and_kept_when_absent() -> None:
+    service = OnCallSettingsService(FakeGeneralRepository())  # type: ignore[arg-type]
+    write = OnCallGeneralSettingsWrite.model_validate({"shiftLengthHours": 24, "schedulingScope": "unit"})
+    assert service.update_general_settings(DIVISION, write).scheduling_scope.value == "unit"
+
+    kept = service.update_general_settings(DIVISION, OnCallGeneralSettingsWrite(shift_length_hours=26))
+    assert (kept.shift_length_hours, kept.scheduling_scope.value) == (26, "unit")
+    assert service.is_unit_scoped(DIVISION)
+
+    write = OnCallGeneralSettingsWrite.model_validate({"shiftLengthHours": 26, "schedulingScope": "division"})
+    service.update_general_settings(DIVISION, write)
+    assert not service.is_unit_scoped(DIVISION)
+
+
+def test_units_view_each_other_by_default_and_the_setting_is_kept_when_absent() -> None:
+    service = OnCallSettingsService(FakeGeneralRepository())  # type: ignore[arg-type]
+    assert service.get_general_settings(DIVISION).units_can_view_each_other is True
+    first = service.update_general_settings(DIVISION, OnCallGeneralSettingsWrite(shift_length_hours=21))
+    assert first.units_can_view_each_other is True
+
+    write = OnCallGeneralSettingsWrite.model_validate({"shiftLengthHours": 21, "unitsCanViewEachOther": False})
+    assert service.update_general_settings(DIVISION, write).units_can_view_each_other is False
+    service.update_general_settings(DIVISION, OnCallGeneralSettingsWrite(shift_length_hours=26))
+    assert service.get_general_settings(DIVISION).units_can_view_each_other is False
+
+
+def test_scheduling_scope_rejects_unknown_values() -> None:
+    with pytest.raises(ValidationError):
+        OnCallGeneralSettingsWrite.model_validate({"shiftLengthHours": 24, "schedulingScope": "account"})
 
 
 def test_soft_delete_keeps_the_row_and_records_when() -> None:

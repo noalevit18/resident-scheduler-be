@@ -40,6 +40,7 @@ from app.services.senior_service import SeniorService
 from app.services.on_call_station_service import OnCallStationService
 from app.services.on_call_settings_service import OnCallSettingsService
 from app.services.on_call_shift_service import OnCallShiftService
+from app.services.on_call_privacy_service import OnCallPrivacyService
 from app.services.on_call_day_station_service import OnCallDayStationService
 from app.services.on_call_day_note_service import OnCallDayNoteService
 from app.services.on_call_scheduling_service import OnCallSchedulingService
@@ -168,13 +169,20 @@ def get_on_call_shift_service(
     external_physician_service: ExternalOnCallPhysicianService = Depends(get_external_on_call_physician_service),
     version_repo: OnCallSchedulingVersionRepository = Depends(get_on_call_scheduling_version_repository),
 ): return OnCallShiftService(repo, on_call_station_service, staff_service, external_physician_service, version_repo)
+def get_on_call_privacy_service(
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    unit_service: UnitService = Depends(get_unit_service),
+): return OnCallPrivacyService(settings_service, unit_service)
 def get_on_call_scheduling_service(
     version_repo: OnCallSchedulingVersionRepository = Depends(get_on_call_scheduling_version_repository),
     shift_repo: OnCallShiftRepository = Depends(get_on_call_shift_repository),
     constraint_service: OnCallConstraintService = Depends(get_on_call_constraint_service),
     shift_service: OnCallShiftService = Depends(get_on_call_shift_service),
     day_station_service: OnCallDayStationService = Depends(get_on_call_day_station_service),
-): return OnCallSchedulingService(version_repo, shift_repo, constraint_service, shift_service, day_station_service)
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+): return OnCallSchedulingService(
+    version_repo, shift_repo, constraint_service, shift_service, day_station_service, settings_service,
+)
 def get_station_service(
     repo: StationRepository = Depends(get_station_repository),
     on_call_station_service: OnCallStationService = Depends(get_on_call_station_service),

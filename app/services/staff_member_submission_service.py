@@ -104,12 +104,12 @@ class StaffMemberSubmissionService:
             return
 
         fridays = set(self._ranked_fridays(unit_id, month))
+        ranks = [e.rank for e in ranked_entries if e.rank is not None]
         for entry in ranked_entries:
             if entry.date not in fridays:
                 raise ValueError(f"{entry.date} is not a Friday that can be ranked")
-            if entry.rank > len(fridays):
-                raise ValueError(f"Ranks must be between 1 and {len(fridays)}")
-        ranks = [e.rank for e in ranked_entries]
+        if any(rank > len(fridays) for rank in ranks):
+            raise ValueError(f"Ranks must be between 1 and {len(fridays)}")
         if len(set(ranks)) != len(ranks):
             raise ValueError("Each rank can be used only once per month")
 

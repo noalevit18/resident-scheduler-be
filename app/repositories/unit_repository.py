@@ -14,6 +14,11 @@ class UnitRepository:
             .first()
         )
 
+    def get_nurtured_by_unit(self, division_id: UUID) -> dict[UUID, bool]:
+        """Whether each of the division's units is nurtured."""
+        rows = self.db.query(Unit.id, Unit.is_nurtured).filter(Unit.division_id == division_id).all()
+        return {row.id: row.is_nurtured for row in rows}
+
     def get_division_unit_ids(self, division_id: UUID, active: bool, mode: UnitMode) -> list[UUID]:
         """The division's units matching the given active flag and mode, by name."""
         rows = (
