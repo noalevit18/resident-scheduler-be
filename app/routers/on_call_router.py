@@ -25,6 +25,9 @@ from app.schemas.schemas import (
     OnCallSchedulingSave,
     OnCallSchedulingSaveResponse,
     OnCallSchedulingHistoryResponse,
+    OnCallGenerationRequest,
+    OnCallGenerationResponse,
+    OnCallDailyStaffingResponse,
     UserResponse,
 )
 from app.services.on_call_shift_service import OnCallShiftService, OnCallStationDivisionMismatchError
@@ -38,6 +41,7 @@ from app.services.on_call_settings_service import (
     OnCallSettingsService,
 )
 from app.services.on_call_privacy_service import OnCallPrivacyService
+from app.services.on_call_generation_service import OnCallGenerationError, OnCallGenerationService
 from app.services.unit_service import UnitService
 from app.services.authorization_service import DIVISION_ADMIN_ROLES, AuthorizationService, AuthorizationError
 from app.repositories.on_call_shift_repository import MONTH_PATTERN, OnCallVersionConflictError
@@ -49,6 +53,7 @@ from app.dependencies import (
     get_on_call_station_service,
     get_on_call_settings_service,
     get_on_call_privacy_service,
+    get_on_call_generation_service,
     get_unit_service,
     get_authorization_service,
 )
@@ -243,20 +248,54 @@ def replace_on_call_day_stations(
         return _conflict_response(e)
 
 
-# --- Per-day notes on the division's roster (e.g. a special staffing requirement that day) ---
+# --- Per-day notes on the roster (e.g. a special staffing requirement that day): the division's, or each unit's
+# when on-call is handled per unit ---
+
+def _day_notes_scope_error(
+    division_id: UUID, unit_id: UUID | None, settings_service: OnCallSettingsService, unit_service: UnitService,
+) -> JSONResponse | None:
+    """Rejects notes asked for the wrong scope: a unit's when the division handles on-call as a whole, the division's
+    when it's handled per unit, or a unit of another division."""
+    is_unit_scoped = settings_service.is_unit_scoped(division_id)
+    if is_unit_scoped and unit_id is None:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": "on_call_day_notes_unit_required", "message": "On-call is handled per unit: give a unit_id"},
+        )
+    if not is_unit_scoped and unit_id is not None:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": "on_call_day_notes_division_scoped", "message": "On-call is handled for the whole division: omit unit_id"},
+        )
+    if unit_id is not None and _division_id_for_unit(unit_id, unit_service) != division_id:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": "on_call_day_notes_unit_division_mismatch", "message": "The unit is not in this division"},
+        )
+    return None
+
 
 @router.get("/dayNotes", response_model=OnCallDayNotesResponse)
 def get_on_call_day_notes(
-    division_id: UUID, month: str,
+    division_id: UUID, month: str, unit_id: UUID | None = None,
     service: OnCallDayNoteService = Depends(get_on_call_day_note_service),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    privacy_service: OnCallPrivacyService = Depends(get_on_call_privacy_service),
+    unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """The division's day notes for the month — always the latest (notes aren't versioned)."""
+    """The month's day notes — the division's, or `unit_id`'s when on-call is handled per unit. Always the latest
+    (notes aren't versioned)."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division(user, division_id)
-    return service.get_monthly_notes(division_id, month)
+    scope_error = _day_notes_scope_error(division_id, unit_id, settings_service, unit_service)
+    if scope_error:
+        return scope_error
+    if unit_id is not None:
+        privacy_service.require_visible(user, unit_id, division_id)
+    return service.get_monthly_notes(division_id, unit_id, month)
 
 
 @router.put("/dayNotes", response_model=OnCallDayNotesResponse)
@@ -264,17 +303,26 @@ def replace_on_call_day_notes(
     division_id: UUID,
     month: str,
     data: OnCallDayNotesWrite,
+    unit_id: UUID | None = None,
     service: OnCallDayNoteService = Depends(get_on_call_day_note_service),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """Replaces the division+month's day notes as a whole. Any admin of the division may."""
+    """Replaces the month's day notes as a whole. The division's: any admin of the division may; a unit's (on-call
+    handled per unit): whoever may change the unit's roster."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.require_admin_role(user)
     authz.authorize_division(user, division_id)
+    scope_error = _day_notes_scope_error(division_id, unit_id, settings_service, unit_service)
+    if scope_error:
+        return scope_error
+    if unit_id is not None:
+        _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     try:
-        return service.update_monthly_notes(division_id, month, data, user.id)
+        return service.update_monthly_notes(division_id, unit_id, month, data, user.id)
     except OnCallDayNoteError as e:
         return _day_error_response(e)
 
@@ -399,6 +447,54 @@ def unpublish_on_call_scheduling_version(
         service.unpublish(unit_id, division_id, month, version)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+# --- Generation: proposed shifts for the scheduling page's draft (nothing is saved) ---
+
+@router.get("/dailyStaffing", response_model=OnCallDailyStaffingResponse)
+def get_on_call_daily_staffing(
+    division_id: UUID, month: str,
+    service: OnCallGenerationService = Depends(get_on_call_generation_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """Each residents unit's daily-schedule needs the month's on-call roster must leave room for."""
+    _validate_month(month)
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_division(user, division_id)
+    return service.get_daily_staffing(division_id, month)
+
+
+@router.post("/generate", response_model=OnCallGenerationResponse)
+def generate_on_call_shifts(
+    division_id: UUID,
+    month: str,
+    data: OnCallGenerationRequest,
+    service: OnCallGenerationService = Depends(get_on_call_generation_service),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """Proposes shifts for the empty slots of `data.unit_ids`. When the division handles on-call as a whole, only a
+    division admin or owner generates it. Per unit, one unit at a time: a unit admin their own, a division admin or
+    owner any of the division's."""
+    _validate_month(month)
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
+    authz.authorize_division(user, division_id)
+    if settings_service.is_unit_scoped(division_id):
+        if len(data.unit_ids) != 1:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"error": "on_call_generation_single_unit", "message": "On-call is handled per unit: generate one unit"},
+            )
+        authz.authorize_unit(user, data.unit_ids[0])
+    else:
+        authz.require_division_admin_role(user)
+    try:
+        return service.generate(division_id, month, data)
+    except OnCallGenerationError as e:
+        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
 
 
 def _settings_error_response(error: OnCallSettingsError) -> JSONResponse:

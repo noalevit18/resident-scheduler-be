@@ -20,7 +20,7 @@ from app.services.staff_service import StaffService
 ICU = uuid4()
 MONTH = "2099-01"
 OWN, ROTATING, ON_CALL, STRANGER = uuid4(), uuid4(), uuid4(), uuid4()
-PHYSICIAN, ARCHIVED_PHYSICIAN, OTHER_UNIT_PHYSICIAN = uuid4(), uuid4(), uuid4()
+PHYSICIAN, ARCHIVED_PHYSICIAN, OTHER_UNIT_PHYSICIAN, ATTACHED_PHYSICIAN = uuid4(), uuid4(), uuid4(), uuid4()
 
 
 # --- GET /staff?month ---
@@ -168,6 +168,9 @@ def _schedule_service() -> ScheduleService:
         get_schedule_member_ids=lambda ids, unit_id, month: (
             set(ids) & ({OWN, ROTATING, ON_CALL} if month == MONTH else {OWN})
         ),
+        get_attached_on_call_external_physicians=lambda unit_id, month: (
+            [SimpleNamespace(id=ATTACHED_PHYSICIAN)] if month == MONTH else []
+        ),
     )
     external = SimpleNamespace(
         get_by_ids=lambda ids, unit_id: {i: ICU_PHYSICIANS[i] for i in ids if i in ICU_PHYSICIANS},
@@ -207,6 +210,13 @@ def test_rotational_resident_is_rejected_in_another_month() -> None:
     with pytest.raises(ScheduleValidationError) as error:
         _schedule_service()._validate_staff(_days({"staff_member_id": ROTATING}), ICU, "2099-02")
     assert error.value.code == "schedule_staff_member_not_found"
+
+
+def test_nurtured_schedule_accepts_another_units_physician_on_call_in_an_attached_station() -> None:
+    _schedule_service()._validate_staff(_days({"external_physician_id": ATTACHED_PHYSICIAN}), ICU, MONTH)
+    with pytest.raises(ScheduleValidationError) as error:
+        _schedule_service()._validate_staff(_days({"external_physician_id": ATTACHED_PHYSICIAN}), ICU, "2099-02")
+    assert error.value.code == "schedule_external_physician_not_found"
 
 
 def test_physician_twice_on_one_station_is_rejected() -> None:

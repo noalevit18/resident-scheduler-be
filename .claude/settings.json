@@ -18,7 +18,17 @@
       "Bash(cd /Users/reuvenlevitsky/Documents/Noa/resident-scheduler/resident-scheduler-fe/src && grep -rln \"isEmailLinkSignIn\\\\|getStoredEmailForSignIn\\\\|completeEmailLinkSignIn\" . 2>/dev/null)",
       "Read(//Users/reuvenlevitsky/Documents/Noa/resident-scheduler/resident-scheduler-fe/src/components/pages/**)",
       "Bash(grep -n \"needsConfirmation\\\\|isEmailLinkSignIn\\\\|getStoredEmailForSignIn\\\\|completeEmailLinkSignIn\\\\|useEffect\" /Users/reuvenlevitsky/Documents/Noa/resident-scheduler/resident-scheduler-fe/src/components/pages/HomePage.tsx)",
-      "Bash(python3 -)"
+      "Bash(python3 -)",
+      "Bash(venv/bin/python -m pytest -q)",
+      "Bash(venv/bin/python -m pytest tests/test_on_call_generation.py -q)",
+      "Bash(npx tsc *)",
+      "Bash(npx vitest *)",
+      "Bash(/Users/reuvenlevitsky/Documents/Noa/resident-scheduler/resident-scheduler-be-implement_on_call_generation/venv/bin/python division.py 1 20)",
+      "Bash(venv/bin/python -)",
+      "Bash(venv/bin/python -m pytest -q tests/test_on_call_generation.py)"
+    ],
+    "additionalDirectories": [
+      "/Users/reuvenlevitsky/Documents/Noa/resident-scheduler/resident-scheduler-fe-implement_on_call_generation/src/components/pages/onCallScheduling"
     ]
   }
 }

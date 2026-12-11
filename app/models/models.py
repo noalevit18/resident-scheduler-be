@@ -668,16 +668,30 @@ class MonthlyOnCallDayStationsVersion(Base):
 
 
 class OnCallDayNote(Base):
-    """A free-text note on a day of the division's on-call roster, shown on the
-    scheduling page — e.g. a special staffing requirement for that day. One per
-    division and day; a month's notes are replaced as a whole on every save.
-    Not versioned: every view shows the latest notes."""
+    """A free-text note on a day of the on-call roster, shown on the scheduling
+    page — e.g. a special staffing requirement for that day. The division's
+    notes have no unit_id; when the division handles on-call per unit, each
+    unit has its own (unit_id set). One per day in each; a month's notes are
+    replaced as a whole on every save. Not versioned: every view shows the
+    latest notes."""
     __tablename__ = "on_call_day_notes"
     __table_args__ = (
-        UniqueConstraint("division_id", "date", name="on_call_day_notes_division_id_date_key"),
+        Index(
+            "ux_on_call_day_notes_division_id_date",
+            "division_id", "date",
+            unique=True,
+            postgresql_where=text("unit_id IS NULL"),
+        ),
+        Index(
+            "ux_on_call_day_notes_unit_id_date",
+            "unit_id", "date",
+            unique=True,
+            postgresql_where=text("unit_id IS NOT NULL"),
+        ),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     division_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("divisions.id", ondelete="CASCADE"), nullable=False)
+    unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"))
     date: Mapped[date] = mapped_column(Date, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

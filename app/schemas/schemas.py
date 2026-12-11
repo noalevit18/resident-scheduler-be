@@ -864,7 +864,7 @@ ON_CALL_DAY_NOTE_MAX_LENGTH = 500
 
 
 class OnCallDayNoteEntry(SnakeCaseModel):
-    """A note on a day of the division's on-call roster."""
+    """A note on a day of the on-call roster."""
     date: date
     text: str = Field(..., max_length=ON_CALL_DAY_NOTE_MAX_LENGTH)
 
@@ -878,7 +878,7 @@ class OnCallDayNoteEntry(SnakeCaseModel):
 
 
 class OnCallDayNotesWrite(SnakeCaseModel):
-    """The division+month's complete set of day notes; it replaces the saved one."""
+    """The month's complete set of day notes — the division's or a unit's; it replaces the saved one."""
     entries: List[OnCallDayNoteEntry] = Field(default_factory=list)
 
     @field_validator("entries")
@@ -894,6 +894,8 @@ class OnCallDayNotesWrite(SnakeCaseModel):
 
 class OnCallDayNotesResponse(SnakeCaseModel):
     division_id: UUID
+    # Set when on-call is handled per unit: the unit whose notes these are.
+    unit_id: Optional[UUID] = None
     month: str
     entries: List[OnCallDayNoteEntry] = Field(default_factory=list)
 
@@ -1423,3 +1425,139 @@ class OnCallSchedulingHistoryResponse(SnakeCaseModel):
     created_by: Optional[UUID] = None
     entities: List[OnCallSchedulingVersionEntityResponse] = Field(default_factory=list)
     published_unit_ids: List[UUID] = Field(default_factory=list)
+
+
+# --- On-call generation: the scheduling page's draft in, proposed shifts out ---
+
+ON_CALL_PREFERENCE_VALUES = {-2, -1, 1, 2}
+
+
+class OnCallGenerationResident(SnakeCaseModel):
+    """A resident (or external on-call physician) of the division as the page has them. `is_generated`: new shifts
+    may be given to them (their unit is being generated); otherwise only their current shifts count.
+    `eligible_station_ids`: the stations they may take — certified, independent where required, and covered by their
+    unit. `preferences`: their on-call scale by date (2 = want, 1 = prefer, -1 = prefer not, -2 = can't; "can" omitted)."""
+    id: UUID
+    unit_id: UUID
+    is_external: bool = False
+    is_generated: bool = True
+    eligible_station_ids: List[int] = Field(default_factory=list)
+    preferences: Dict[date, int] = Field(default_factory=dict)
+
+    @field_validator("preferences")
+    @classmethod
+    def _known_preferences(cls, value: Dict[date, int]) -> Dict[date, int]:
+        unknown = set(value.values()) - ON_CALL_PREFERENCE_VALUES
+        if unknown:
+            raise ValueError(f"Unknown on-call preference(s): {sorted(unknown)}")
+        return value
+
+
+class OnCallGenerationSlot(SnakeCaseModel):
+    """A station a generated unit populates on a day, and how many more residents it needs. `priority_unit_id`: the
+    station's priority unit, whose residents asking for the day may take it instead. `turn_unit_ids`: a "turns"
+    station's day still to give — the generator gives it to one of these units, balancing their turns (`unit_id`: the
+    one whose turn it is)."""
+    date: date
+    station_id: int
+    unit_id: UUID
+    priority_unit_id: Optional[UUID] = None
+    required: int = Field(..., ge=1, le=ON_CALL_NUMBER_OF_RESIDENTS_MAX)
+    turn_unit_ids: List[UUID] = Field(default_factory=list)
+
+
+class OnCallGenerationShift(SnakeCaseModel):
+    """A shift — one the page already has (kept as is), or one the generator proposes."""
+    resident_id: UUID
+    unit_id: UUID
+    date: date
+    station_id: Optional[int] = None
+
+
+class OnCallGenerationRequest(SnakeCaseModel):
+    """`unit_ids`: the units whose empty slots are filled. `fixed_shifts`: the month's current shifts of every unit."""
+    unit_ids: List[UUID] = Field(..., min_length=1)
+    residents: List[OnCallGenerationResident] = Field(default_factory=list)
+    slots: List[OnCallGenerationSlot] = Field(default_factory=list)
+    fixed_shifts: List[OnCallGenerationShift] = Field(default_factory=list)
+
+    @field_validator("unit_ids")
+    @classmethod
+    def _dedupe_units(cls, value: List[UUID]) -> List[UUID]:
+        return _dedupe(value)
+
+
+class OnCallUnfilledSlot(SnakeCaseModel):
+    date: date
+    station_id: int
+    unit_id: UUID
+    missing: int
+
+
+class OnCallResidentDay(SnakeCaseModel):
+    resident_id: UUID
+    unit_id: UUID
+    date: date
+
+
+class OnCallUnhonoredWant(OnCallResidentDay):
+    """`reason`: "no_slot" — no slot the resident could take that day (no station of their unit they're eligible for
+    that day — e.g. another unit's turn — or next to a current shift); "conflict" — there was, but other residents'
+    wants or the hard rules (no two days in a row) left it to someone else."""
+    reason: str
+
+
+class OnCallIdleResident(SnakeCaseModel):
+    """A generated unit's resident no shift could go to. `reason`: "no_eligible_station" — eligible (certified,
+    independent where required, covered by their unit) for none of the stations their unit populates; "no_open_day" —
+    eligible, but "can't" (or next to a current shift) on every one of those days."""
+    resident_id: UUID
+    unit_id: UUID
+    reason: str
+
+
+class OnCallStaffingShortage(SnakeCaseModel):
+    """A day a unit's daily schedule may lack residents: `available` of the `required`."""
+    unit_id: UUID
+    date: date
+    available: int
+    required: int
+
+
+class OnCallGenerationStatus(str, enum.Enum):
+    OPTIMAL = "optimal"
+    FEASIBLE = "feasible"
+
+
+class OnCallGenerationResponse(SnakeCaseModel):
+    """The proposed shifts (only new ones) and what the generator couldn't avoid."""
+    status: OnCallGenerationStatus
+    shifts: List[OnCallGenerationShift] = Field(default_factory=list)
+    unfilled_slots: List[OnCallUnfilledSlot] = Field(default_factory=list)
+    unhonored_wants: List[OnCallUnhonoredWant] = Field(default_factory=list)
+    prefer_not_shifts: List[OnCallResidentDay] = Field(default_factory=list)
+    # Each sandwich's middle day off.
+    sandwich_days: List[OnCallResidentDay] = Field(default_factory=list)
+    daily_staffing_shortages: List[OnCallStaffingShortage] = Field(default_factory=list)
+    nurtured_shortages: List[OnCallStaffingShortage] = Field(default_factory=list)
+    idle_residents: List[OnCallIdleResident] = Field(default_factory=list)
+
+
+class OnCallUnitDailyStaffing(SnakeCaseModel):
+    """A unit's daily-schedule needs the on-call roster must leave room for. A regular unit: its residents working in
+    it this month (`resident_ids`) and the residents its mandatory stations need each day (`required_by_date`). A
+    nurtured unit: the residents rotating into it (`resident_ids`) and its daily minimum of them. `absent_by_date`: of
+    `resident_ids`, those out of the daily schedule that day (a blocking constraint: vacation, army…)."""
+    unit_id: UUID
+    is_nurtured: bool
+    resident_ids: List[UUID] = Field(default_factory=list)
+    required_by_date: Dict[date, int] = Field(default_factory=dict)
+    absent_by_date: Dict[date, List[UUID]] = Field(default_factory=dict)
+
+
+class OnCallDailyStaffingResponse(SnakeCaseModel):
+    """`shift_length_hours` below 26: a resident on call is also missing from that day's daily schedule — but on the
+    `weekend_dates` (Fridays, Saturdays, holidays and their eves), where they work their shift's linked station."""
+    shift_length_hours: int
+    weekend_dates: List[date] = Field(default_factory=list)
+    units: List[OnCallUnitDailyStaffing] = Field(default_factory=list)

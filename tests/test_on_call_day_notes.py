@@ -27,20 +27,23 @@ class FakeRepository:
     rows: list[OnCallDayNote] = field(default_factory=list)
     db: FakeDb = field(default_factory=FakeDb)
 
-    def get_monthly_notes(self, division_id: UUID, start: date, end: date) -> list[OnCallDayNote]:
+    def _in_month(self, row: OnCallDayNote, division_id: UUID, unit_id: UUID | None, start: date, end: date) -> bool:
+        return row.division_id == division_id and row.unit_id == unit_id and start <= row.date < end
+
+    def get_monthly_notes(self, division_id: UUID, unit_id: UUID | None, start: date, end: date) -> list[OnCallDayNote]:
         return sorted(
-            (row for row in self.rows if row.division_id == division_id and start <= row.date < end),
+            (row for row in self.rows if self._in_month(row, division_id, unit_id, start, end)),
             key=lambda row: row.date,
         )
 
-    def delete_month(self, division_id: UUID, start: date, end: date) -> None:
-        self.rows = [row for row in self.rows if not (row.division_id == division_id and start <= row.date < end)]
+    def delete_month(self, division_id: UUID, unit_id: UUID | None, start: date, end: date) -> None:
+        self.rows = [row for row in self.rows if not self._in_month(row, division_id, unit_id, start, end)]
 
     def add_all(self, rows: list[OnCallDayNote]) -> None:
         self.rows.extend(rows)
 
 
-DIVISION, OTHER_DIVISION, USER = uuid4(), uuid4(), uuid4()
+DIVISION, OTHER_DIVISION, UNIT, OTHER_UNIT, USER = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
 
 
 def _service(rows: list[OnCallDayNote] | None = None) -> tuple[OnCallDayNoteService, FakeRepository]:
@@ -65,13 +68,15 @@ def test_write_trims_the_text_and_rejects_blank_long_or_duplicate_notes() -> Non
 def test_save_replaces_only_the_divisions_month() -> None:
     kept_other_month = OnCallDayNote(division_id=DIVISION, date=date(2099, 2, 1), text="February")
     kept_other_division = OnCallDayNote(division_id=OTHER_DIVISION, date=date(2099, 1, 5), text="Other")
+    kept_unit = OnCallDayNote(division_id=DIVISION, unit_id=UNIT, date=date(2099, 1, 3), text="Unit")
     replaced = OnCallDayNote(division_id=DIVISION, date=date(2099, 1, 3), text="Old")
-    service, repository = _service([kept_other_month, kept_other_division, replaced])
+    service, repository = _service([kept_other_month, kept_other_division, kept_unit, replaced])
 
-    response = service.update_monthly_notes(DIVISION, "2099-01", _write(("2099-01-31", "New")), USER)
+    response = service.update_monthly_notes(DIVISION, None, "2099-01", _write(("2099-01-31", "New")), USER)
 
     assert [(entry.date, entry.text) for entry in response.entries] == [(date(2099, 1, 31), "New")]
-    assert kept_other_month in repository.rows and kept_other_division in repository.rows
+    assert response.unit_id is None
+    assert all(row in repository.rows for row in (kept_other_month, kept_other_division, kept_unit))
     assert replaced not in repository.rows
     assert repository.rows[-1].created_by == USER
     assert repository.db.committed
@@ -80,6 +85,23 @@ def test_save_replaces_only_the_divisions_month() -> None:
 def test_save_rejects_a_date_outside_the_month() -> None:
     service, repository = _service()
     with pytest.raises(OnCallDayNoteError) as error:
-        service.update_monthly_notes(DIVISION, "2099-01", _write(("2099-02-01", "Too late")), USER)
+        service.update_monthly_notes(DIVISION, None, "2099-01", _write(("2099-02-01", "Too late")), USER)
     assert error.value.code == "on_call_day_outside_month"
     assert not repository.db.committed
+
+
+def test_a_units_notes_are_its_own() -> None:
+    division_note = OnCallDayNote(division_id=DIVISION, date=date(2099, 1, 3), text="Division")
+    other_unit_note = OnCallDayNote(division_id=DIVISION, unit_id=OTHER_UNIT, date=date(2099, 1, 3), text="Other unit")
+    replaced = OnCallDayNote(division_id=DIVISION, unit_id=UNIT, date=date(2099, 1, 3), text="Old")
+    service, repository = _service([division_note, other_unit_note, replaced])
+
+    assert [entry.text for entry in service.get_monthly_notes(DIVISION, UNIT, "2099-01").entries] == ["Old"]
+    response = service.update_monthly_notes(DIVISION, UNIT, "2099-01", _write(("2099-01-03", "New")), USER)
+
+    assert response.unit_id == UNIT
+    assert [(entry.date, entry.text) for entry in response.entries] == [(date(2099, 1, 3), "New")]
+    assert repository.rows[-1].unit_id == UNIT
+    assert division_note in repository.rows and other_unit_note in repository.rows
+    assert replaced not in repository.rows
+    assert [entry.text for entry in service.get_monthly_notes(DIVISION, None, "2099-01").entries] == ["Division"]

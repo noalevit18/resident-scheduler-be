@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import JSONResponse
 
 from app.schemas.schemas import (
@@ -15,8 +15,11 @@ from app.services.external_on_call_physician_service import (
     ExternalOnCallPhysicianNotFoundError,
     ExternalOnCallPhysicianService,
 )
+from app.services.staff_service import StaffService
 from app.services.unit_service import UnitService
-from app.dependencies import get_authorization_service, get_external_on_call_physician_service, get_unit_service
+from app.dependencies import (
+    get_authorization_service, get_external_on_call_physician_service, get_staff_service, get_unit_service,
+)
 from app.context import bind_current_user
 
 router = APIRouter(prefix="/onCall/externalPhysicians", tags=["onCall"])
@@ -61,6 +64,21 @@ def get_resident_units_external_physicians(
         unit_id: service.get_all(unit_id, include_archived)
         for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
     }
+
+
+@router.get("/attached", response_model=list[ExternalOnCallPhysicianResponse])
+def get_attached_external_physicians(
+    unit_id: UUID,
+    month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
+    staff_service: StaffService = Depends(get_staff_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """In a nurtured unit, the other units' external physicians on call in `month` in an on-call station attached
+    to it; empty in any other unit."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_division_view(user, unit_id)
+    return staff_service.get_attached_on_call_external_physicians(unit_id, month)
 
 
 @router.post("", response_model=ExternalOnCallPhysicianResponse)

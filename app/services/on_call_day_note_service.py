@@ -20,25 +20,27 @@ class OnCallDayNoteError(Exception):
 
 
 class OnCallDayNoteService:
-    """The notes on days of a division's on-call roster, saved per month. Not
-    versioned: every view shows the latest notes, old roster versions included."""
+    """The notes on days of the on-call roster, saved per month: the division's, or each unit's when the division
+    handles on-call per unit. Not versioned: every view shows the latest notes, old roster versions included."""
 
     def __init__(self, repository: OnCallDayNoteRepository):
         self.repository = repository
 
-    def get_monthly_notes(self, division_id: UUID, month: str) -> OnCallDayNotesResponse:
+    def get_monthly_notes(self, division_id: UUID, unit_id: UUID | None, month: str) -> OnCallDayNotesResponse:
+        """The division's notes when `unit_id` is None, else the unit's."""
         start, end = month_bounds(month)
-        rows = self.repository.get_monthly_notes(division_id, start, end)
+        rows = self.repository.get_monthly_notes(division_id, unit_id, start, end)
         return OnCallDayNotesResponse(
             division_id=division_id,
+            unit_id=unit_id,
             month=month,
             entries=[OnCallDayNoteEntry(date=row.date, text=row.text) for row in rows],
         )
 
     def update_monthly_notes(
-        self, division_id: UUID, month: str, data: OnCallDayNotesWrite, user_id: UUID | None,
+        self, division_id: UUID, unit_id: UUID | None, month: str, data: OnCallDayNotesWrite, user_id: UUID | None,
     ) -> OnCallDayNotesResponse:
-        """Replaces the division+month's notes. Every date must be in the month."""
+        """Replaces the division+month's notes, or the unit's when `unit_id` is set. Every date must be in the month."""
         start, end = month_bounds(month)
         outside = sorted({entry.date.isoformat() for entry in data.entries if not start <= entry.date < end})
         if outside:
@@ -46,9 +48,9 @@ class OnCallDayNoteService:
 
         db = self.repository.db
         try:
-            self.repository.delete_month(division_id, start, end)
+            self.repository.delete_month(division_id, unit_id, start, end)
             self.repository.add_all([
-                OnCallDayNote(division_id=division_id, date=entry.date, text=entry.text, created_by=user_id)
+                OnCallDayNote(division_id=division_id, unit_id=unit_id, date=entry.date, text=entry.text, created_by=user_id)
                 for entry in data.entries
             ])
             db.commit()
@@ -56,7 +58,7 @@ class OnCallDayNoteService:
             db.rollback()
             raise
         logger.info(
-            "Saved %d on-call day notes for division_id=%s month=%s by %s",
-            len(data.entries), division_id, month, get_current_user_label(),
+            "Saved %d on-call day notes for division_id=%s unit_id=%s month=%s by %s",
+            len(data.entries), division_id, unit_id, month, get_current_user_label(),
         )
-        return self.get_monthly_notes(division_id, month)
+        return self.get_monthly_notes(division_id, unit_id, month)

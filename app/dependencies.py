@@ -14,6 +14,7 @@ from app.repositories.staff_repository import StaffRepository
 from app.repositories.senior_repository import SeniorRepository
 from app.repositories.on_call_station_repository import OnCallStationRepository
 from app.repositories.on_call_settings_repository import OnCallSettingsRepository
+from app.repositories.on_call_generation_repository import OnCallGenerationRepository
 from app.repositories.on_call_shift_repository import OnCallShiftRepository
 from app.repositories.on_call_day_station_repository import OnCallDayStationRepository
 from app.repositories.on_call_day_note_repository import OnCallDayNoteRepository
@@ -39,6 +40,7 @@ from app.services.staff_service import StaffService
 from app.services.senior_service import SeniorService
 from app.services.on_call_station_service import OnCallStationService
 from app.services.on_call_settings_service import OnCallSettingsService
+from app.services.on_call_generation_service import OnCallGenerationService
 from app.services.on_call_shift_service import OnCallShiftService
 from app.services.on_call_privacy_service import OnCallPrivacyService
 from app.services.on_call_day_station_service import OnCallDayStationService
@@ -66,6 +68,7 @@ def get_senior_repository(db: Session = Depends(get_db)): return SeniorRepositor
 def get_on_call_station_repository(db: Session = Depends(get_db)): return OnCallStationRepository(db)
 def get_on_call_settings_repository(db: Session = Depends(get_db)): return OnCallSettingsRepository(db)
 def get_on_call_shift_repository(db: Session = Depends(get_db)): return OnCallShiftRepository(db)
+def get_on_call_generation_repository(db: Session = Depends(get_db)): return OnCallGenerationRepository(db)
 def get_on_call_day_station_repository(db: Session = Depends(get_db)): return OnCallDayStationRepository(db)
 def get_on_call_day_note_repository(db: Session = Depends(get_db)): return OnCallDayNoteRepository(db)
 def get_on_call_scheduling_version_repository(db: Session = Depends(get_db)): return OnCallSchedulingVersionRepository(db)
@@ -152,6 +155,13 @@ def get_on_call_station_service(
 def get_on_call_settings_service(
     repo: OnCallSettingsRepository = Depends(get_on_call_settings_repository),
 ): return OnCallSettingsService(repo)
+def get_on_call_generation_service(
+    repo: OnCallGenerationRepository = Depends(get_on_call_generation_repository),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    shift_repo: OnCallShiftRepository = Depends(get_on_call_shift_repository),
+    station_repo: StationRepository = Depends(get_station_repository),
+    special_date_repo: SpecialDateRepository = Depends(get_special_date_repository),
+): return OnCallGenerationService(repo, settings_service, shift_repo, station_repo, special_date_repo)
 def get_external_on_call_physician_service(
     repo: ExternalOnCallPhysicianRepository = Depends(get_external_on_call_physician_repository),
 ): return ExternalOnCallPhysicianService(repo)
