@@ -677,3 +677,17 @@ class User(Base):
 
     division: Mapped[Optional["Division"]] = relationship("Division", back_populates="users")
     unit: Mapped[Optional["Unit"]] = relationship("Unit", back_populates="users")
+
+
+class SavedReport(Base):
+    """A named free-language report definition for a unit. `spec` is a
+    ReportSpec (relative periods resolve when it runs), so rerunning a saved
+    report needs no LLM call."""
+    __tablename__ = "saved_reports"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    unit_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    spec: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

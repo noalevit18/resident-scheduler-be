@@ -152,9 +152,16 @@ class FakeTurn:
 class FakeLlm:
     """Returns canned outputs and records every request it receives."""
 
-    def __init__(self, parse_output: Any = None, turns: Optional[list[FakeTurn]] = None, error: Optional[Exception] = None):
+    def __init__(
+        self,
+        parse_output: Any = None,
+        turns: Optional[list[FakeTurn]] = None,
+        error: Optional[Exception] = None,
+        structured_turns: Optional[list[SimpleNamespace]] = None,
+    ):
         self.parse_output = parse_output
         self.turns = list(turns or [])
+        self.structured_turns = list(structured_turns or [])
         self.error = error
         self.requests: list[dict[str, Any]] = []
 
@@ -163,6 +170,12 @@ class FakeLlm:
         if self.error:
             raise self.error
         return self.parse_output
+
+    def structured_turn(self, **kwargs: Any) -> SimpleNamespace:
+        self.requests.append({**kwargs, "messages": list(kwargs["messages"])})
+        if self.error:
+            raise self.error
+        return self.structured_turns.pop(0)
 
     @contextmanager
     def stream_turn(self, **kwargs: Any) -> Iterator[FakeTurn]:

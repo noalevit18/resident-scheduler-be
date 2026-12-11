@@ -205,3 +205,41 @@ def get_ai_roster_suggestion_service(
     on_call_shift_service: OnCallShiftService = Depends(get_on_call_shift_service),
 ) -> AiRosterSuggestionService:
     return AiRosterSuggestionService(llm, on_call_shift_service)
+
+
+# --- Reports ---
+from app.repositories.saved_report_repository import SavedReportRepository
+from app.services.reports.report_ai_service import ReportAiService
+from app.services.reports.report_data import ReportDataLoader
+from app.services.reports.saved_report_service import SavedReportService
+
+
+def get_saved_report_repository(db: Session = Depends(get_db)) -> SavedReportRepository:
+    return SavedReportRepository(db)
+
+
+def get_saved_report_service(repo: SavedReportRepository = Depends(get_saved_report_repository)) -> SavedReportService:
+    return SavedReportService(repo)
+
+
+ReportDataLoaderFactory = Callable[[SchedulingScope], ReportDataLoader]
+
+
+def get_report_data_loader_factory(
+    staff_service: StaffService = Depends(get_staff_service),
+    on_call_shift_service: OnCallShiftService = Depends(get_on_call_shift_service),
+    constraint_service: ConstraintService = Depends(get_constraint_service),
+    constraint_type_service: ConstraintTypeService = Depends(get_constraint_type_service),
+    on_call_station_service: OnCallStationService = Depends(get_on_call_station_service),
+    special_date_service: SpecialDateService = Depends(get_special_date_service),
+) -> ReportDataLoaderFactory:
+    def build(scope: SchedulingScope) -> ReportDataLoader:
+        return ReportDataLoader(
+            scope, staff_service, on_call_shift_service, constraint_service, constraint_type_service,
+            on_call_station_service, special_date_service,
+        )
+    return build
+
+
+def get_report_ai_service(llm: LlmClient = Depends(get_llm_client)) -> ReportAiService:
+    return ReportAiService(llm)

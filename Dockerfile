@@ -8,10 +8,12 @@ ENV PYTHONUNBUFFERED=1
 # Set the working directory
 WORKDIR /app
 
-# Install system-level dependencies for PostgreSQL
+# Install system-level dependencies for PostgreSQL, plus a Hebrew-capable
+# font (DejaVu Sans) for PDF report exports
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     libpq-dev \
+    fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python requirements

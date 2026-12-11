@@ -5,6 +5,7 @@ from typing import Any, Iterable, Iterator, Literal, Optional, Type, TypeVar
 import anthropic
 from anthropic.lib.streaming import BetaMessageStream
 from anthropic.types.beta import BetaMessage, BetaMessageParam, BetaToolParam
+from anthropic.types.beta.parsed_beta_message import ParsedBetaMessage
 from pydantic import BaseModel, ValidationError
 
 from app.services.llm.errors import LlmError, llm_invalid_output, llm_refused, llm_unavailable
@@ -84,6 +85,36 @@ class LlmClient:
         if parsed is None:
             raise llm_invalid_output()
         return parsed
+
+    def structured_turn(
+        self,
+        *,
+        feature: str,
+        system: str,
+        messages: list[BetaMessageParam],
+        tools: Iterable[BetaToolParam],
+        output_model: Type[T],
+        effort: Effort,
+        max_tokens: int = 16000,
+    ) -> ParsedBetaMessage[T]:
+        """One turn of a tool loop whose final answer is structured output.
+        The caller runs any requested tools and calls again; once the model
+        stops calling tools, `parsed_output` holds the validated answer."""
+        with self._translate_errors(feature):
+            with self._sdk.beta.messages.stream(
+                model=self._model,
+                max_tokens=max_tokens,
+                system=_system_blocks(system),
+                messages=messages,
+                tools=list(tools),
+                output_format=output_model,
+                output_config={"effort": effort},
+                betas=[FALLBACK_BETA],
+                fallbacks="default",
+            ) as stream:
+                message = stream.get_final_message()
+        self.check_and_log(message, feature)
+        return message
 
     @contextmanager
     def stream_turn(

@@ -19,7 +19,7 @@ from app.database import engine
 from app.routers import (
     special_dates_router, staff_router, staff_settings_router, station_router, senior_router,
     constraint_router, on_call_router, external_on_call_physician_router, staff_member_submission_router, schedule_router, user_router, metadata_router,
-    ai_router,
+    ai_router, report_router,
 )
 from app.services.authorization_service import AuthorizationError
 from app.services.llm.errors import LlmError
@@ -66,6 +66,7 @@ app.include_router(schedule_router.router, prefix="/api")
 app.include_router(metadata_router.router, prefix="/api")
 app.include_router(special_dates_router.router, prefix="/api")
 app.include_router(ai_router.router, prefix="/api")
+app.include_router(report_router.router, prefix="/api")
 
 @app.exception_handler(AuthorizationError)
 def handle_authorization_error(request: Request, exc: AuthorizationError):
