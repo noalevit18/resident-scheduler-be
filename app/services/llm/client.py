@@ -150,6 +150,12 @@ class LlmClient:
             raise llm_invalid_output() from e
 
 
-def build_llm_client(api_key: Optional[str], model: str, timeout_seconds: float, max_retries: int) -> LlmClient:
-    sdk = anthropic.Anthropic(api_key=api_key, timeout=timeout_seconds, max_retries=max_retries)
+def build_llm_client(
+    api_key: Optional[str], model: str, timeout_seconds: float, max_retries: int,
+    workspace_id: Optional[str] = None,
+) -> LlmClient:
+    headers = {"anthropic-workspace-id": workspace_id} if workspace_id else None
+    sdk = anthropic.Anthropic(
+        api_key=api_key, timeout=timeout_seconds, max_retries=max_retries, default_headers=headers,
+    )
     return LlmClient(sdk, model)

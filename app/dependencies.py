@@ -211,7 +211,10 @@ from app.services.ai_roster_suggestion_service import AiRosterSuggestionService
 @lru_cache
 def _shared_llm_client() -> LlmClient:
     settings = get_llm_settings()
-    return build_llm_client(settings.anthropic_api_key, settings.model, settings.timeout_seconds, settings.max_retries)
+    return build_llm_client(
+        settings.anthropic_api_key, settings.model, settings.timeout_seconds, settings.max_retries,
+        settings.anthropic_workspace_id,
+    )
 
 
 def get_llm_client() -> LlmClient:
