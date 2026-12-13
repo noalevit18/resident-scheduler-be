@@ -22,6 +22,7 @@ Evenness is the sum of squares of the unit's residents' counts: each shift goes 
 away much of the month still gets as many as their remaining days allow without sandwiches.
 """
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -88,10 +89,32 @@ ROTATION_OUT_SCALE = 120
 # Phase.SPREAD: a resident's shifts beyond one in this many days in a row.
 SPREAD_WINDOW_DAYS = 6
 
-DEFAULT_TIME_LIMIT_SECONDS = 20.0
-SOLVER_WORKERS = 8
+# By environment, as they depend on its CPU: more workers than vCPUs slow each other down, until whole phases end with
+# no result and their goals (even turns, fair totals…) are skipped.
+WORKERS_ENV = "ON_CALL_SOLVER_WORKERS"
+TIME_LIMIT_ENV = "ON_CALL_SOLVER_TIME_LIMIT_SECONDS"
+DEFAULT_WORKERS = 2
+DEFAULT_TIME_LIMIT_SECONDS = 40
 
 Expr = Union[int, cp_model.LinearExpr]
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    if raw.strip().isdecimal() and int(raw) > 0:
+        return int(raw)
+    logger.warning("Ignoring %s=%r: not a positive whole number, using %d", name, raw, default)
+    return default
+
+
+def solver_workers() -> int:
+    return _positive_int_env(WORKERS_ENV, DEFAULT_WORKERS)
+
+
+def solver_time_limit_seconds() -> float:
+    return float(_positive_int_env(TIME_LIMIT_ENV, DEFAULT_TIME_LIMIT_SECONDS))
 
 
 @dataclass(frozen=True)
@@ -145,7 +168,7 @@ class SolverInput:
     # The residents on each rotation this month (a unit's own department one included): whose on-call days, each day,
     # are spread over the rotations.
     rotation_groups: list[frozenset[UUID]] = field(default_factory=list)
-    time_limit_seconds: float = DEFAULT_TIME_LIMIT_SECONDS
+    time_limit_seconds: float = field(default_factory=solver_time_limit_seconds)
 
 
 @dataclass(frozen=True)
@@ -204,6 +227,8 @@ class SolverResult:
     sandwich_days: list[ResidentDay] = field(default_factory=list)
     shortages: list[Shortage] = field(default_factory=list)
     idle_residents: list[IdleResident] = field(default_factory=list)
+    # The phases time ran out on before any result, for a unit at least: their goals weren't optimized.
+    skipped_phases: list[Phase] = field(default_factory=list)
 
 
 class OnCallSolverError(Exception):
@@ -577,10 +602,12 @@ class OnCallModel:
         phases = self.phases
         best: Optional[cp_model.CpSolver] = None
         is_optimal = True
+        skipped: list[Phase] = []
         for position, phase in enumerate(phases):
             time_left = deadline - time.monotonic()
             if best is not None and time_left <= 0:
                 is_optimal = False
+                skipped.extend(later for later in phases[position:] if later not in skipped)
                 break
             for build in builders.get(phase, []):
                 build()
@@ -606,6 +633,8 @@ class OnCallModel:
                     if best is None:
                         raise OnCallSolverError(f"No on-call schedule found ({solver.StatusName(status)})")
                     is_optimal = False
+                    if phase not in skipped:
+                        skipped.append(phase)
                     continue
                 best = solver
                 solved = True
@@ -619,7 +648,9 @@ class OnCallModel:
             best, status = self.run(Phase.REQUIRED, 0, max(deadline - time.monotonic(), 1.0), {})
             if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 raise OnCallSolverError(f"No on-call schedule found ({best.StatusName(status)})")
-        return self.result(best, is_optimal=is_optimal)
+        result = self.result(best, is_optimal=is_optimal)
+        result.skipped_phases = skipped
+        return result
 
     def generated_unit_ids(self) -> list[Optional[UUID]]:
         return sorted({self.residents[resident_id].unit_id for resident_id, _ in self.assign}, key=str)
@@ -645,7 +676,7 @@ class OnCallModel:
                 model.Add(model.GetIntVarFromProtoIndex(index) == value)
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = seconds
-        solver.parameters.num_search_workers = SOLVER_WORKERS
+        solver.parameters.num_search_workers = solver_workers()
         solver.parameters.random_seed = 0
         started = time.monotonic()
         status = solver.Solve(model)

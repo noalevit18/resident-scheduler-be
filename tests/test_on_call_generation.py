@@ -4,6 +4,7 @@ from typing import Optional
 from uuid import UUID, uuid4
 
 import pytest
+from ortools.sat.python import cp_model
 
 from app.models.models import RecurrenceType, SpecialDateType
 from app.repositories.on_call_generation_repository import GenerationStaffMember, GenerationUnit
@@ -20,12 +21,16 @@ from app.services.on_call_generation_service import (
     required_daily_staff,
 )
 from app.services.on_call_solver import (
+    OnCallModel,
+    Phase,
     ProposedShift,
     SolverInput,
     SolverResident,
     SolverSlot,
     StaffingRule,
     solve,
+    solver_time_limit_seconds,
+    solver_workers,
     weekend_days,
 )
 
@@ -600,3 +605,31 @@ def test_every_unit_needs_its_stations_minimum_and_a_nurtured_one_also_its_rotat
     # The rotational minimum skips the weekend; the stations' doesn't.
     assert date(2026, 12, 5) in by_kind[(icu, False)].required_by_date
     assert date(2026, 12, 5) not in by_kind[(icu, True)].required_by_date
+
+
+def test_solver_workers_and_time_limit_come_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ON_CALL_SOLVER_WORKERS", raising=False)
+    monkeypatch.delenv("ON_CALL_SOLVER_TIME_LIMIT_SECONDS", raising=False)
+    assert (solver_workers(), solver_time_limit_seconds()) == (2, 40.0)
+    monkeypatch.setenv("ON_CALL_SOLVER_WORKERS", "4")
+    monkeypatch.setenv("ON_CALL_SOLVER_TIME_LIMIT_SECONDS", "30")
+    assert (solver_workers(), solver_time_limit_seconds()) == (4, 30.0)
+
+
+@pytest.mark.parametrize("value", ["", "0", "-1", "two"])
+def test_an_invalid_solver_workers_setting_falls_back_to_the_default(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("ON_CALL_SOLVER_WORKERS", value)
+    assert solver_workers() == 2
+
+
+def test_phases_out_of_time_are_reported_as_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    run_phase = OnCallModel.run
+
+    def out_of_time_on_totals(self, phase, objective, seconds, held):
+        solver, status = run_phase(self, phase, objective, seconds, held)
+        return solver, cp_model.UNKNOWN if phase == Phase.TOTALS else status
+
+    team, slots = [resident() for _ in range(3)], [slot(day) for day in DEC[:6]]
+    assert run(team, slots).skipped_phases == []
+    monkeypatch.setattr(OnCallModel, "run", out_of_time_on_totals)
+    assert run(team, slots).skipped_phases == [Phase.TOTALS]
