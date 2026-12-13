@@ -2,7 +2,9 @@ from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.models.models import OnCallStation, StaffMember, StaffRotation, Unit
+from app.models.models import (
+    ExternalOnCallPhysician, OnCallStation, OnCallStationMapping, StaffMember, StaffRotation, Station, Unit,
+)
 from app.repositories.on_call_shift_repository import OnCallShiftRepository
 from app.schemas.schemas import StaffCreate
 from uuid import UUID
@@ -99,21 +101,36 @@ class StaffRepository:
             return set()
         return self._rotational_member_ids(unit_id, month, ids)
 
+    def _attached_on_call_station_ids(self, unit_id: UUID) -> Optional[tuple[UUID, set[int]]]:
+        """(division id, ids of the on-call stations attached to nurtured unit
+        `unit_id`): those whose staff rotation is mapped to the unit, and those
+        linked to one of the unit's stations (e.g. its ER station's ER1 and
+        ER2). None when the unit isn't nurtured or nothing is attached."""
+        unit = self.db.query(Unit.division_id, Unit.is_nurtured).filter(Unit.id == unit_id).first()
+        if not unit or not unit.is_nurtured:
+            return None
+        nurtured = self._nurtured_rotations(unit_id)
+        by_rotation = {
+            row.id for row in self.db.query(OnCallStation.id).filter(
+                OnCallStation.division_id == unit.division_id, OnCallStation.staff_rotation_id.in_(nurtured[1]),
+            )
+        } if nurtured is not None else set()
+        linked = {
+            row.on_call_station_id for row in self.db.query(OnCallStationMapping.on_call_station_id)
+            .join(Station, Station.id == OnCallStationMapping.station_id)
+            .filter(OnCallStationMapping.unit_id == unit_id, Station.is_deleted.is_(False))
+        }
+        station_ids = by_rotation | linked
+        return (unit.division_id, station_ids) if station_ids else None
+
     def _attached_on_call_member_ids(self, unit_id: UUID, month: str) -> set[UUID]:
         """The division's other units' staff members on call in `month` in an
-        on-call station attached to nurtured unit `unit_id` (one whose staff
-        rotation is mapped to the unit), by each unit's latest roster."""
-        nurtured = self._nurtured_rotations(unit_id)
-        if nurtured is None:
+        on-call station attached to nurtured unit `unit_id` (see
+        _attached_on_call_station_ids), by each unit's latest roster."""
+        attached = self._attached_on_call_station_ids(unit_id)
+        if attached is None:
             return set()
-        division_id, rotation_ids = nurtured
-        station_ids = {
-            row.id for row in self.db.query(OnCallStation.id).filter(
-                OnCallStation.division_id == division_id, OnCallStation.staff_rotation_id.in_(rotation_ids),
-            )
-        }
-        if not station_ids:
-            return set()
+        division_id, station_ids = attached
         shifts_repository = OnCallShiftRepository(self.db)
         other_unit_ids = [
             row.id for row in self.db.query(Unit.id).filter(Unit.division_id == division_id, Unit.id != unit_id)
@@ -128,6 +145,19 @@ class StaffRepository:
         if not ids:
             return []
         return self.db.query(StaffMember).filter(StaffMember.id.in_(ids)).all()
+
+    def get_attached_on_call_external_physicians(self, unit_id: UUID, month: str) -> list[ExternalOnCallPhysician]:
+        """The division's other units' external physicians on call in `month` in an on-call station attached to
+        nurtured unit `unit_id` (see _attached_on_call_station_ids), archived ones included."""
+        ids = self._attached_on_call_member_ids(unit_id, month)
+        if not ids:
+            return []
+        return (
+            self.db.query(ExternalOnCallPhysician)
+            .filter(ExternalOnCallPhysician.id.in_(ids), ExternalOnCallPhysician.unit_id != unit_id)
+            .order_by(ExternalOnCallPhysician.name)
+            .all()
+        )
 
     def get_attached_on_call_resident_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
         """Which of `ids` are on call in `month` in an on-call station attached to nurtured unit `unit_id`."""

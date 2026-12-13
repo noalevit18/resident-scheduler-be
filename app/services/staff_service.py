@@ -1,5 +1,6 @@
 import logging
 
+from app.models.models import ExternalOnCallPhysician
 from app.repositories.staff_repository import StaffRepository
 from app.services.user_service import UserService
 from app.schemas.schemas import StaffCreate
@@ -31,6 +32,11 @@ class StaffService:
                 len(rotational), len(on_call), unit_id, month,
             )
         return members + rotational + on_call
+
+    def get_attached_on_call_external_physicians(self, unit_id: UUID, month: str) -> list[ExternalOnCallPhysician]:
+        """In a nurtured unit, the other units' external physicians on call in `month` in an on-call station
+        attached to it: they work its schedule on those shifts' days, like the attached on-call residents."""
+        return self.repository.get_attached_on_call_external_physicians(unit_id, month)
 
     def get_staff_member(self, member_id: UUID, unit_id: UUID):
         staff_member = self.repository.get_by_id(member_id, unit_id)

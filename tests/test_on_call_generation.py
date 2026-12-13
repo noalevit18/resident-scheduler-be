@@ -1,0 +1,602 @@
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Optional
+from uuid import UUID, uuid4
+
+import pytest
+
+from app.models.models import RecurrenceType, SpecialDateType
+from app.repositories.on_call_generation_repository import GenerationStaffMember, GenerationUnit
+from app.schemas.schemas import (
+    OnCallGenerationRequest,
+)
+from app.services.on_call_generation_service import (
+    OnCallGenerationError,
+    OnCallGenerationService,
+    daily_minimum,
+    is_active_in_month,
+    is_in_department,
+    is_rotational_minimum_day,
+    required_daily_staff,
+)
+from app.services.on_call_solver import (
+    ProposedShift,
+    SolverInput,
+    SolverResident,
+    SolverSlot,
+    StaffingRule,
+    solve,
+    weekend_days,
+)
+
+UNIT = uuid4()
+OTHER_UNIT = uuid4()
+STATION = 1
+OTHER_STATION = 2
+# December 2026 starts on a Tuesday.
+DEC = [date(2026, 12, 1) + timedelta(days=offset) for offset in range(31)]
+
+
+def resident(
+    unit_id: UUID = UNIT, stations: frozenset[int] = frozenset({STATION}), preferences: Optional[dict[date, int]] = None,
+    is_generated: bool = True, is_external: bool = False, previous_weekends: int = 0,
+) -> SolverResident:
+    return SolverResident(uuid4(), unit_id, is_external, is_generated, stations, preferences or {}, previous_weekends)
+
+
+def slot(
+    day: date, station_id: int = STATION, unit_id: UUID = UNIT, required: int = 1, priority_unit_id: Optional[UUID] = None,
+    turn_unit_ids: frozenset[UUID] = frozenset(),
+) -> SolverSlot:
+    return SolverSlot(day, station_id, unit_id, priority_unit_id, required, turn_unit_ids)
+
+
+def run(
+    residents: list[SolverResident], slots: list[SolverSlot], days: Optional[list[date]] = None,
+    on_call_days: Optional[dict[UUID, set[date]]] = None, staffing: Optional[list[StaffingRule]] = None,
+    shift_length_hours: int = 24,
+    turns_station_ids: frozenset[int] = frozenset(), fixed_turns_shifts: Optional[list[ProposedShift]] = None,
+    rotation_groups: Optional[list[frozenset[UUID]]] = None,
+):
+    days = days or DEC
+    return solve(SolverInput(
+        days=days,
+        residents=residents,
+        slots=slots,
+        on_call_days=on_call_days or {},
+        weekend_days=weekend_days(days, {}),
+        staffing=staffing or [],
+        shift_length_hours=shift_length_hours,
+        turns_station_ids=turns_station_ids,
+        fixed_turns_shifts=fixed_turns_shifts or [],
+        rotation_groups=rotation_groups or [],
+        time_limit_seconds=10,
+    ))
+
+
+def days_of(result, resident_id: UUID) -> list[date]:
+    return sorted(shift.date for shift in result.shifts if shift.resident_id == resident_id)
+
+
+# --- Hard rules ---
+
+def test_fills_each_slot_only_with_an_eligible_resident() -> None:
+    certified, uncertified = resident(), resident(stations=frozenset({OTHER_STATION}))
+    result = run([certified, uncertified], [slot(DEC[0])], days=DEC[:3])
+    assert [(s.resident_id, s.date, s.station_id) for s in result.shifts] == [(certified.id, DEC[0], STATION)]
+    assert result.unfilled_slots == []
+
+
+def test_never_on_a_cant_day_and_reports_what_stays_unfilled() -> None:
+    only = resident(preferences={DEC[0]: -2})
+    result = run([only], [slot(DEC[0], required=2)], days=DEC[:3])
+    assert result.shifts == []
+    assert [(entry.slot.date, entry.missing) for entry in result.unfilled_slots] == [(DEC[0], 2)]
+
+
+def test_never_two_days_in_a_row_even_across_the_month_boundary() -> None:
+    a, b = resident(), resident()
+    november_30 = DEC[0] - timedelta(days=1)
+    result = run([a, b], [slot(day) for day in DEC[:4]], days=DEC[:4], on_call_days={a.id: {november_30}})
+    assert DEC[0] not in days_of(result, a.id)
+    for resident_id in (a.id, b.id):
+        taken = days_of(result, resident_id)
+        assert all((later - earlier).days > 1 for earlier, later in zip(taken, taken[1:]))
+    assert result.unfilled_slots == []
+
+
+def test_only_the_slots_unit_populates_it_unless_its_priority_unit_asks_for_the_day() -> None:
+    own, other, priority_requester = resident(), resident(unit_id=OTHER_UNIT), resident(unit_id=OTHER_UNIT, preferences={DEC[1]: 2})
+    result = run(
+        [own, other, priority_requester],
+        [slot(DEC[0], priority_unit_id=OTHER_UNIT), slot(DEC[1], priority_unit_id=OTHER_UNIT)],
+        days=DEC[:3],
+    )
+    assert days_of(result, own.id) == [DEC[0]]
+    assert days_of(result, other.id) == []
+    assert days_of(result, priority_requester.id) == [DEC[1]]
+
+
+def test_tells_a_want_with_no_slot_to_take_from_one_lost_to_a_conflict() -> None:
+    """Dec 1 is another unit's turn at the station; Dec 3 is wanted by both residents."""
+    wants, rival = resident(preferences={DEC[0]: 2, DEC[2]: 2}), resident(preferences={DEC[2]: 2})
+    result = run([wants, rival], [slot(DEC[0], unit_id=OTHER_UNIT), slot(DEC[2])], days=DEC[:3])
+    assert len(result.unhonored_wants) == 2
+    assert [(entry.resident_id, entry.date) for entry in result.wants_without_slot] == [(wants.id, DEC[0])]
+
+
+def test_reports_residents_no_shift_could_go_to_and_why() -> None:
+    uncertified = resident(stations=frozenset({OTHER_STATION}))
+    always_cant = resident(preferences={DEC[0]: -2, DEC[1]: -2})
+    taking, external = resident(), resident(stations=frozenset(), is_external=True)
+    result = run([uncertified, always_cant, taking, external], [slot(DEC[0]), slot(DEC[1])], days=DEC[:2])
+    assert {(entry.resident_id, entry.reason.value) for entry in result.idle_residents} == {
+        (uncertified.id, "no_eligible_station"),
+        (always_cant.id, "no_open_day"),
+    }
+
+
+def test_residents_of_units_not_generated_keep_only_their_current_shifts() -> None:
+    kept = resident(is_generated=False)
+    result = run([kept], [slot(DEC[0])], days=DEC[:3])
+    assert result.shifts == []
+
+
+def test_an_already_full_schedule_proposes_nothing() -> None:
+    """No slot left to fill: the later phases have no unit to solve, but still return a result."""
+    on_call = resident()
+    result = run([on_call, resident()], [], days=DEC[:7], on_call_days={on_call.id: {DEC[2]}})
+    assert result.shifts == []
+    assert result.unfilled_slots == []
+
+
+def test_nothing_to_generate_proposes_nothing() -> None:
+    result = run([], [], days=DEC[:3])
+    assert result.shifts == []
+
+
+# --- Wants and goals ---
+
+def test_wants_are_honored_and_prefer_not_days_avoided() -> None:
+    wants, prefers_not, can = resident(preferences={DEC[2]: 2}), resident(preferences={DEC[0]: -1}), resident()
+    result = run([wants, prefers_not, can], [slot(DEC[0]), slot(DEC[2])], days=DEC[:4])
+    assert days_of(result, wants.id) == [DEC[2]]
+    assert days_of(result, can.id) == [DEC[0]]
+    assert result.unhonored_wants == [] and result.prefer_not_shifts == []
+
+
+def test_fair_totals_come_before_a_prefer_not_day() -> None:
+    busy, prefers_not = resident(), resident(preferences={DEC[3]: -1})
+    result = run([busy, prefers_not], [slot(DEC[3])], days=DEC[:5], on_call_days={busy.id: {DEC[0]}})
+    assert days_of(result, prefers_not.id) == [DEC[3]]
+    assert len(result.prefer_not_shifts) == 1
+
+
+def test_a_prefer_not_day_is_avoided_before_shifts_are_spread() -> None:
+    # The 9th: 8 days after the first's shift, but "prefer not"; 3 days after the other's — close, but fine.
+    prefers_not, other = resident(preferences={DEC[8]: -1}), resident()
+    result = run(
+        [prefers_not, other], [slot(DEC[8])], days=DEC[:10], on_call_days={prefers_not.id: {DEC[0]}, other.id: {DEC[5]}},
+    )
+    assert days_of(result, other.id) == [DEC[8]]
+    assert result.prefer_not_shifts == []
+
+
+def test_a_days_on_call_residents_come_from_different_rotations() -> None:
+    both = frozenset({STATION, OTHER_STATION})
+    nicu, department = [resident(stations=both) for _ in range(2)], [resident(stations=both) for _ in range(2)]
+    result = run(
+        nicu + department, [slot(DEC[1]), slot(DEC[1], station_id=OTHER_STATION)], days=DEC[:3],
+        rotation_groups=[frozenset(r.id for r in nicu), frozenset(r.id for r in department)],
+        shift_length_hours=21,
+    )
+    on_call = {shift.resident_id for shift in result.shifts}
+    assert len(on_call & {r.id for r in nicu}) == 1
+    assert len(on_call & {r.id for r in department}) == 1
+
+
+def test_a_rotations_share_of_a_days_on_call_residents_is_by_its_size() -> None:
+    stations = frozenset(range(1, 5))
+    small, large = [resident(stations=stations) for _ in range(2)], [resident(stations=stations) for _ in range(8)]
+    result = run(
+        small + large, [slot(DEC[1], station_id=station) for station in stations], days=DEC[:3],
+        rotation_groups=[frozenset(r.id for r in small), frozenset(r.id for r in large)],
+    )
+    on_call = {shift.resident_id for shift in result.shifts}
+    assert len(on_call & {r.id for r in small}) == 1
+    assert len(on_call & {r.id for r in large}) == 3
+
+
+def test_a_want_blocked_by_a_hard_rule_is_reported() -> None:
+    wants = resident(preferences={DEC[0]: 2, DEC[1]: 2})
+    result = run([wants], [slot(DEC[0]), slot(DEC[1])], days=DEC[:3])
+    assert len(days_of(result, wants.id)) == 1
+    assert len(result.unhonored_wants) == 1
+
+
+def test_shifts_are_spread_evenly_and_stations_varied() -> None:
+    team = [resident(stations=frozenset({STATION, OTHER_STATION})) for _ in range(3)]
+    slots = [slot(day, station) for day in DEC[:12] for station in (STATION, OTHER_STATION)]
+    result = run(team, slots, days=DEC[:12])
+    counts = [len(days_of(result, member.id)) for member in team]
+    assert sum(counts) == 24 - sum(entry.missing for entry in result.unfilled_slots)
+    assert max(counts) - min(counts) <= 1
+    for member in team:
+        stations = [shift.station_id for shift in result.shifts if shift.resident_id == member.id]
+        assert abs(stations.count(STATION) - stations.count(OTHER_STATION)) <= 1
+
+
+def station_counts(result, members: list[SolverResident], station_id: int) -> list[int]:
+    return [
+        sum(1 for shift in result.shifts if shift.resident_id == member.id and shift.station_id == station_id)
+        for member in members
+    ]
+
+
+def test_a_turns_stations_days_are_even_among_the_residents_who_can_take_it() -> None:
+    both = [resident(stations=frozenset({STATION, OTHER_STATION})) for _ in range(3)]
+    plain = [resident(stations=frozenset({OTHER_STATION})) for _ in range(3)]
+    slots = [slot(day) for day in DEC[::2]] + [slot(day, OTHER_STATION) for day in DEC]
+    result = run([*both, *plain], slots, turns_station_ids=frozenset({STATION}))
+    assert result.unfilled_slots == []
+    turns = station_counts(result, both, STATION)
+    assert sum(turns) == 16
+    assert max(turns) - min(turns) <= 1
+    totals = [len(days_of(result, member.id)) for member in (*both, *plain)]
+    assert max(totals) - min(totals) <= 1
+
+
+def test_a_turns_stations_balance_counts_the_current_shifts_in_it() -> None:
+    ahead, behind = resident(stations=frozenset({STATION, OTHER_STATION})), resident(stations=frozenset({STATION, OTHER_STATION}))
+    plain = [resident(stations=frozenset({OTHER_STATION})) for _ in range(2)]
+    days = DEC[:20]
+    slots = [slot(day) for day in days[::2]] + [slot(day, OTHER_STATION) for day in days]
+    result = run(
+        [ahead, behind, *plain], slots, days=days, turns_station_ids=frozenset({STATION}),
+        fixed_turns_shifts=[ProposedShift(ahead.id, UNIT, day, STATION) for day in DEC[20:28:2]],
+    )
+    new_ahead, new_behind = station_counts(result, [ahead, behind], STATION)
+    assert new_ahead + new_behind == 10
+    assert abs((new_ahead + 4) - new_behind) <= 1
+
+
+PRIORITY_UNIT = uuid4()
+TURN_UNITS = frozenset({UNIT, OTHER_UNIT})
+
+
+def turns_slot(day: date) -> SolverSlot:
+    return slot(day, unit_id=UNIT, priority_unit_id=PRIORITY_UNIT, turn_unit_ids=TURN_UNITS)
+
+
+def unit_days(result, unit_id: UUID, station_id: int = STATION) -> list[date]:
+    return sorted(shift.date for shift in result.shifts if shift.unit_id == unit_id and shift.station_id == station_id)
+
+
+def test_a_priority_units_wants_in_its_turns_station_come_first_then_the_turns_are_even_between_units() -> None:
+    days = DEC[:28]
+    asked = [days[3], days[10], days[17]]
+    nicu = [resident(unit_id=PRIORITY_UNIT, preferences={day: 2}) for day in asked]
+    # The bigger unit's residents ask for the same days: the priority unit's still win them.
+    big = [resident(preferences={day: 2 for day in asked}) for _ in range(6)]
+    small = [resident(unit_id=OTHER_UNIT) for _ in range(3)]
+    result = run([*nicu, *big, *small], [turns_slot(day) for day in days], days=days, turns_station_ids=frozenset({STATION}))
+    assert result.unfilled_slots == []
+    assert unit_days(result, PRIORITY_UNIT) == asked
+    # The other 25 days, even between the turn units whatever their size; and so their weekend days (7 of 8).
+    big_days, small_days = unit_days(result, UNIT), unit_days(result, OTHER_UNIT)
+    assert abs(len(big_days) - len(small_days)) <= 1
+    weekend = weekend_days(days, {})
+    assert abs(sum(day in weekend for day in big_days) - sum(day in weekend for day in small_days)) <= 1
+
+
+def test_turns_between_units_count_the_days_they_already_have() -> None:
+    days = DEC[:20]
+    team, other = [resident() for _ in range(4)], [resident(unit_id=OTHER_UNIT) for _ in range(4)]
+    staffed = [ProposedShift(team[0].id, UNIT, day, STATION) for day in days[:4]]
+    open_days = days[4:]
+    result = run(
+        [*team, *other], [turns_slot(day) for day in open_days], days=days, turns_station_ids=frozenset({STATION}),
+        on_call_days={team[0].id: set(days[:4])}, fixed_turns_shifts=staffed,
+    )
+    # 4 days already the unit's, 16 to give: 6 more to it, 10 to the other — 10 each.
+    assert len(unit_days(result, UNIT)) == 6
+    assert len(unit_days(result, OTHER_UNIT)) == 10
+
+
+def test_turn_units_take_turns_rather_than_days_in_a_row() -> None:
+    days = DEC[:28]
+    team, other = [resident() for _ in range(6)], [resident(unit_id=OTHER_UNIT) for _ in range(6)]
+    staffed = [ProposedShift(team[0].id, UNIT, days[0], STATION)]
+    result = run(
+        [*team, *other], [turns_slot(day) for day in days[1:]], days=days, turns_station_ids=frozenset({STATION}),
+        on_call_days={team[0].id: {days[0]}}, fixed_turns_shifts=staffed,
+    )
+    owner = {days[0]: UNIT, **{shift.date: shift.unit_id for shift in result.shifts}}
+    assert all(owner[day] != owner[day + timedelta(days=1)] for day in days[:-1])
+
+
+def test_a_turns_day_goes_to_a_single_unit() -> None:
+    days = DEC[:10]
+    team, other = [resident() for _ in range(4)], [resident(unit_id=OTHER_UNIT) for _ in range(4)]
+    slots = [slot(day, required=2, turn_unit_ids=TURN_UNITS) for day in days]
+    result = run([*team, *other], slots, days=days, turns_station_ids=frozenset({STATION}))
+    assert result.unfilled_slots == []
+    for day in days:
+        assert len({shift.unit_id for shift in result.shifts if shift.date == day}) == 1
+
+
+def test_every_resident_gets_their_share_even_when_it_costs_the_daily_schedule() -> None:
+    """Home residents' shifts leave their unit's daily schedule short; rotating ones' don't. Still nobody is far off
+    the others' count."""
+    home, rotating = [resident() for _ in range(4)], [resident() for _ in range(4)]
+    days = DEC[:24]
+    rule = StaffingRule(UNIT, False, frozenset(r.id for r in home), {day: len(home) for day in days})
+    result = run([*home, *rotating], [slot(day) for day in days], days=days, staffing=[rule])
+    counts = [len(days_of(result, member.id)) for member in (*home, *rotating)]
+    assert result.unfilled_slots == []
+    assert max(counts) - min(counts) <= 2
+
+
+def test_a_residents_share_follows_their_available_days() -> None:
+    away = resident(preferences={day: -2 for day in DEC[:20]})
+    team = [resident() for _ in range(3)]
+    result = run([away, *team], [slot(day) for day in DEC[:28]], days=DEC[:28])
+    # Available 8 of 28 days against the others' 28: a share of 28 × 8 / 92 ≈ 2.4 shifts.
+    assert 2 <= len(days_of(result, away.id)) <= 3
+
+
+def test_weekend_shifts_go_around_before_anyone_takes_a_second() -> None:
+    team = [resident() for _ in range(6)]
+    result = run(team, [slot(day) for day in DEC])
+    weekend = weekend_days(DEC, {})
+    counts = [sum(1 for day in days_of(result, member.id) if day in weekend) for member in team]
+    # 8 weekend days (4 Fridays, 4 Saturdays) among 6 residents.
+    assert sorted(counts) == [1, 1, 1, 1, 2, 2]
+
+
+def test_a_want_comes_before_a_nurtured_units_rotational_minimum() -> None:
+    """Dec 7 is a Monday: Dec 6's shift keeps its resident out of the nurtured unit that day."""
+    wants, other = resident(preferences={DEC[5]: 2}), resident()
+    rotational = [wants, resident()]
+    rule = StaffingRule(OTHER_UNIT, True, frozenset(r.id for r in rotational), {DEC[6]: 2})
+    result = run([*rotational, other], [slot(DEC[5])], days=DEC[4:8], staffing=[rule])
+    assert days_of(result, wants.id) == [DEC[5]]
+    assert result.unhonored_wants == []
+    assert [(entry.is_nurtured, entry.available, entry.required) for entry in result.shortages] == [(True, 1, 2)]
+
+
+def test_a_sandwich_is_avoided_before_a_prefer_not_day() -> None:
+    """A works Dec 1 and Dec 5; B can't Dec 1–2, 4–5. Dec 3 goes to B, who prefers not to work it, rather than to A
+    (Dec 1 / Dec 3 / Dec 5: two sandwiches)."""
+    a = resident()
+    b = resident(preferences={DEC[0]: -2, DEC[1]: -2, DEC[2]: -1, DEC[3]: -2, DEC[4]: -2})
+    fixed = {a.id: {DEC[0], DEC[4]}}
+    result = run([a, b], [slot(DEC[2])], days=DEC[:6], on_call_days=fixed)
+    assert days_of(result, b.id) == [DEC[2]]
+    assert result.sandwich_days == [] and len(result.prefer_not_shifts) == 1
+
+
+def test_shifts_are_spread_over_the_month() -> None:
+    team = [resident() for _ in range(6)]
+    result = run(team, [slot(day) for day in DEC[:30]], days=DEC[:30])
+    gaps = []
+    for member in team:
+        taken = days_of(result, member.id)
+        assert len(taken) == 5
+        gaps += [(later - earlier).days for earlier, later in zip(taken, taken[1:])]
+    # 5 shifts each in 30 days: one every 6 days — but for the few moved to even out the 8 weekend days, which come first.
+    assert min(gaps) >= 4
+    assert gaps.count(6) >= 0.75 * len(gaps)
+
+
+def test_a_division_sized_month_honors_every_want_it_can_without_sandwiches() -> None:
+    """3 units of 12 residents with 2 stations each, every resident wanting 2 days no one else in their unit wants
+    for that station. A slow first phase used to leave most of them unhonored, with sandwiches."""
+    residents, slots = [], []
+    for unit_index in range(3):
+        unit_id = uuid4()
+        for index in range(12):
+            wanted = {DEC[(index * 5 + unit_index) % 31]: 2, DEC[(index * 5 + unit_index + 13) % 31]: 2}
+            residents.append(resident(unit_id=unit_id, stations=frozenset({10 * unit_index, 10 * unit_index + 1}), preferences=wanted))
+        slots += [slot(day, station, unit_id) for day in DEC for station in (10 * unit_index, 10 * unit_index + 1)]
+    result = run(residents, slots)
+    assert result.unfilled_slots == []
+    assert result.unhonored_wants == []
+    assert result.sandwich_days == []
+
+
+def test_a_resident_away_most_of_the_month_gets_shifts_on_their_other_days_without_sandwiches() -> None:
+    away = resident(preferences={day: -2 for day in DEC[:20]})
+    team = [resident() for _ in range(3)]
+    result = run([away, *team], [slot(day) for day in DEC], days=DEC)
+    taken = days_of(result, away.id)
+    # 31 shifts among 4: ~8 each, but Dec 21–31 hold at most 4 without a sandwich (every third day).
+    assert len(taken) == 4
+    assert all((later - earlier).days >= 3 for earlier, later in zip(taken, taken[1:]))
+    assert not any(entry.resident_id == away.id for entry in result.sandwich_days)
+
+
+def test_a_station_goes_to_whoever_can_cover_fewest_others() -> None:
+    """OTHER_STATION's only resident would otherwise be as likely as the other one to take STATION's Dec 1."""
+    versatile, single = resident(stations=frozenset({STATION, OTHER_STATION})), resident()
+    result = run([versatile, single], [slot(DEC[0]), slot(DEC[3], OTHER_STATION)], days=DEC[:5])
+    assert days_of(result, single.id) == [DEC[0]]
+    assert days_of(result, versatile.id) == [DEC[3]]
+
+
+def test_weekend_shifts_count_the_previous_months() -> None:
+    busy_last_month, rested = resident(previous_weekends=3), resident(previous_weekends=0)
+    friday, sunday = date(2026, 12, 4), date(2026, 12, 6)
+    days = [friday + timedelta(days=offset) for offset in range(3)]
+    result = run([busy_last_month, rested], [slot(friday)], days=days)
+    assert days_of(result, rested.id) == [friday]
+    assert sunday not in days_of(result, busy_last_month.id)
+
+
+# --- Staffing ---
+
+def test_a_nurtured_unit_keeps_its_rotational_minimum_the_day_after() -> None:
+    rotational, home = [resident() for _ in range(3)], [resident() for _ in range(2)]
+    rule = StaffingRule(OTHER_UNIT, True, frozenset(r.id for r in rotational), {DEC[1]: 2})
+    result = run([*rotational, *home], [slot(DEC[0], required=2)], days=DEC[:2], staffing=[rule])
+    on_call = {shift.resident_id for shift in result.shifts}
+    assert len(on_call) == 2 and len(on_call & rule.resident_ids) <= 1
+    assert result.shortages == []
+
+
+def test_filling_a_station_comes_before_the_rotational_minimum_and_the_shortage_is_reported() -> None:
+    rotational = [resident() for _ in range(3)]
+    rule = StaffingRule(OTHER_UNIT, True, frozenset(r.id for r in rotational), {DEC[1]: 2})
+    result = run(rotational, [slot(DEC[0], required=2)], days=DEC[:2], staffing=[rule])
+    assert len(result.shifts) == 2 and result.unfilled_slots == []
+    assert [(entry.is_nurtured, entry.available, entry.required) for entry in result.shortages] == [(True, 1, 2)]
+
+
+def test_only_a_blocking_constraint_takes_a_resident_out_of_the_daily_schedule() -> None:
+    """Of 4 home residents, 3 are needed on Dec 2. One can't be on call then but works the day; one is on vacation."""
+    on_call, cant_on_call, other = resident(), resident(preferences={DEC[1]: -2}), resident()
+    on_vacation = resident(preferences={DEC[0]: -2, DEC[1]: -2})
+    home = [on_call, cant_on_call, on_vacation, other]
+    rule = StaffingRule(UNIT, False, frozenset(r.id for r in home), {DEC[1]: 3})
+    result = run(home, [slot(DEC[0])], days=DEC[:2], staffing=[rule], shift_length_hours=26)
+    assert result.shortages == []
+
+    away = StaffingRule(UNIT, False, rule.resident_ids, {DEC[1]: 3}, {DEC[1]: frozenset({on_vacation.id})})
+    result = run(home, [slot(DEC[0])], days=DEC[:2], staffing=[away], shift_length_hours=26)
+    assert [(entry.available, entry.required) for entry in result.shortages] == [(2, 3)]
+
+
+def test_on_a_weekend_day_that_days_on_call_still_works_the_daily_schedule() -> None:
+    """Dec 4 is a Friday: its on-call resident works their shift's linked station."""
+    home = [resident() for _ in range(2)]
+    friday = date(2026, 12, 4)
+    rule = StaffingRule(UNIT, False, frozenset(r.id for r in home), {friday: 2})
+    result = run(home, [slot(friday)], days=[friday], staffing=[rule], shift_length_hours=21)
+    assert result.shortages == []
+
+
+def test_a_short_shift_also_takes_the_resident_out_of_that_days_schedule() -> None:
+    home = [resident() for _ in range(2)]
+    rule = StaffingRule(UNIT, False, frozenset(r.id for r in home), {DEC[0]: 2})
+    long_shift = run(home, [slot(DEC[0])], days=DEC[:1], staffing=[rule], shift_length_hours=26)
+    short_shift = run(home, [slot(DEC[0])], days=DEC[:1], staffing=[rule], shift_length_hours=24)
+    assert long_shift.shortages == []
+    assert [(entry.date, entry.available, entry.required) for entry in short_shift.shortages] == [(DEC[0], 1, 2)]
+
+
+# --- Helpers ---
+
+def test_weekend_days_include_holidays_and_eves() -> None:
+    tuesday, wednesday, friday, saturday = date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 4), date(2026, 12, 5)
+    special = {tuesday: SpecialDateType.PARTIAL_DAY, wednesday: SpecialDateType.SABBATICAL}
+    assert weekend_days([tuesday, wednesday, date(2026, 12, 3), friday, saturday], special) == {tuesday, wednesday, friday, saturday}
+
+
+@dataclass
+class FakeVersion:
+    effective_from: date = date(2026, 1, 1)
+    version: int = 1
+    is_retired: bool = False
+    recurrence_type: Optional[RecurrenceType] = RecurrenceType.WEEKLY
+    recurrence_base_date: Optional[date] = None
+    recurrence_interval: Optional[int] = None
+    active_days: Optional[list[int]] = None
+    active_on_sabbatical: bool = False
+    active_on_half_day: bool = False
+    optional: bool = False
+    is_secondary: bool = False
+    min_staff_members: Optional[int] = 2
+    min_staff_on_half_day: Optional[int] = 1
+    min_staff_on_sabbatical: Optional[int] = None
+
+
+def test_required_daily_staff_sums_the_mandatory_stations_active_that_day() -> None:
+    every_day = FakeVersion(active_days=[0, 1, 2, 3, 4, 5, 6])
+    weekdays = FakeVersion(active_days=[0, 1, 2, 3, 4], min_staff_members=None)
+    optional = FakeVersion(active_days=[0, 1, 2, 3, 4, 5, 6], optional=True)
+    tuesday, friday, saturday = date(2026, 12, 1), date(2026, 12, 4), date(2026, 12, 5)
+    required = required_daily_staff({1: [every_day], 2: [weekdays], 3: [optional]}, [tuesday, friday, saturday], {})
+    assert required == {tuesday: 2 + 1, friday: 1, saturday: 2}
+    assert daily_minimum(every_day, tuesday, {tuesday: SpecialDateType.PARTIAL_DAY}) == 1
+
+
+def test_rotational_minimum_skips_weekends_holidays_and_their_eves() -> None:
+    tuesday, friday, saturday = date(2026, 12, 1), date(2026, 12, 4), date(2026, 12, 5)
+    assert is_rotational_minimum_day(tuesday, {})
+    assert not is_rotational_minimum_day(friday, {})
+    assert not is_rotational_minimum_day(saturday, {})
+    assert not is_rotational_minimum_day(tuesday, {tuesday: SpecialDateType.SABBATICAL})
+    assert not is_rotational_minimum_day(tuesday, {tuesday: SpecialDateType.PARTIAL_DAY})
+
+
+def test_a_resident_is_in_the_department_without_a_rotation_or_on_one_named_for_it() -> None:
+    names = {1: "מחלקה", 2: "ICU", 3: "Ward"}
+    assert is_in_department([], names)
+    assert is_in_department([1], names) and is_in_department([3], names)
+    assert not is_in_department([2], names)
+    # A rotation since deleted reads as the department, as on the FE.
+    assert is_in_department([99], names)
+
+
+def test_staff_activity_by_month() -> None:
+    member = GenerationStaffMember(uuid4(), UNIT, {}, "2026-11", "2027-01")
+    assert is_active_in_month(member, "2026-12")
+    assert not is_active_in_month(member, "2026-10")
+    assert not is_active_in_month(member, "2027-01")
+
+
+def test_generation_refuses_slots_of_units_not_generated() -> None:
+    @dataclass(frozen=True)
+    class Unit:
+        id: UUID
+        is_nurtured: bool = False
+        min_rotational_residents: Optional[int] = None
+
+    request = OnCallGenerationRequest.model_validate({
+        "unitIds": [str(UNIT)],
+        "slots": [{"date": "2026-12-01", "stationId": STATION, "unitId": str(OTHER_UNIT), "required": 1}],
+    })
+    with pytest.raises(OnCallGenerationError) as error:
+        OnCallGenerationService._validate([Unit(UNIT), Unit(OTHER_UNIT)], DEC, request)
+    assert error.value.code == "on_call_slot_unit_not_generated"
+
+
+def test_every_unit_needs_its_stations_minimum_and_a_nurtured_one_also_its_rotational_one() -> None:
+    """A regular unit counts its department residents; a nurtured one (ICU, NICU, ER) those rotating in and its own."""
+    home_unit, icu = uuid4(), uuid4()
+    department, rotating, away, icu_own = uuid4(), uuid4(), uuid4(), uuid4()
+    icu_rotation, other_rotation = 7, 8
+
+    class Repository:
+        def nurtured_unit_by_rotation(self, division_id: UUID) -> dict[int, UUID]:
+            return {icu_rotation: icu}
+
+        def rotation_names(self, division_id: UUID) -> dict[int, str]:
+            return {icu_rotation: "ICU", other_rotation: "קהילה"}
+
+        def blocked_days(self, unit_ids: list[UUID], month: str) -> dict:
+            return {}
+
+        def staff_members(self, unit_ids: list[UUID]) -> list[GenerationStaffMember]:
+            return [
+                GenerationStaffMember(department, home_unit, {}, None, None),
+                GenerationStaffMember(rotating, home_unit, {"2026-12": [icu_rotation]}, None, None),
+                GenerationStaffMember(away, home_unit, {"2026-12": [other_rotation]}, None, None),
+                GenerationStaffMember(icu_own, icu, {}, None, None),
+            ]
+
+    class Stations:
+        def get_unit_versions(self, unit_id: UUID) -> dict:
+            return {1: [FakeVersion(active_days=[0, 1, 2, 3, 4, 5, 6], min_staff_members=1)]}
+
+    service = OnCallGenerationService(Repository(), None, None, Stations(), None)  # type: ignore[arg-type]
+    units = [GenerationUnit(home_unit, False, None), GenerationUnit(icu, True, 1)]
+    rules = service._staffing_rules(uuid4(), "2026-12", units, DEC[:7], {})
+    by_kind = {(rule.unit_id, rule.is_nurtured): rule for rule in rules}
+    assert set(by_kind) == {(home_unit, False), (icu, False), (icu, True)}
+    assert by_kind[(home_unit, False)].resident_ids == {department}
+    assert by_kind[(icu, False)].resident_ids == {rotating, icu_own}
+    assert by_kind[(icu, True)].resident_ids == {rotating}
+    # The rotational minimum skips the weekend; the stations' doesn't.
+    assert date(2026, 12, 5) in by_kind[(icu, False)].required_by_date
+    assert date(2026, 12, 5) not in by_kind[(icu, True)].required_by_date
