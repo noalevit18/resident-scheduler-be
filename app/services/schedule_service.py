@@ -156,7 +156,8 @@ class ScheduleService:
         rejected. Staff members must be the unit's own or, in a nurtured unit,
         rotating into it this month or on call this month in an on-call station
         attached to it; external physicians must be the unit's and active in
-        the month."""
+        the month or, in a nurtured unit, another unit's on call this month in
+        an on-call station attached to it."""
         staff_ids = set()
         external_ids = set()
         for day in days:
@@ -175,7 +176,11 @@ class ScheduleService:
             raise ScheduleValidationError("schedule_staff_member_not_found", "One or more staff members are not in this unit")
         if external_ids:
             physicians = self.external_physician_service.get_by_ids(list(external_ids), unit_id)
-            if any(i not in physicians or not is_active_in_month(physicians[i], month) for i in external_ids):
+            others = external_ids - set(physicians)
+            attached = {
+                p.id for p in self.staff_service.get_attached_on_call_external_physicians(unit_id, month)
+            } if others else set()
+            if others - attached or any(not is_active_in_month(p, month) for p in physicians.values()):
                 raise ScheduleValidationError(
                     "schedule_external_physician_not_found",
                     "One or more external physicians are not in this unit or not active this month",
