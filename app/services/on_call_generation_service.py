@@ -43,6 +43,7 @@ from app.services.on_call_solver import (
     SolverSlot,
     StaffingRule,
     solve,
+    solver_workers,
     weekend_days,
 )
 from app.services.schedule_station_sync import FRIDAY, SATURDAY, is_version_active_on_date, js_day_of_week
@@ -346,11 +347,16 @@ class OnCallGenerationService:
 
         logger.info(
             "Generated %d on-call shifts (division_id=%s, month=%s, unit_ids=%s, unfilled_slots=%d, unhonored_wants=%d, "
-            "sandwiches=%d, idle_residents=%d, optimal=%s) by %s",
+            "sandwiches=%d, idle_residents=%d, optimal=%s, workers=%d, time_limit=%.0fs) by %s",
             len(result.shifts), division_id, month, [str(unit_id) for unit_id in data.unit_ids], len(result.unfilled_slots),
             len(result.unhonored_wants), len(result.sandwich_days), len(result.idle_residents), result.is_optimal,
-            get_current_user_label(),
+            solver_workers(), solver_input.time_limit_seconds, get_current_user_label(),
         )
+        if result.skipped_phases:
+            logger.warning(
+                "On-call generation ran out of time for %s: the schedule may be unfair (division_id=%s, month=%s)",
+                ", ".join(phase.name for phase in result.skipped_phases), division_id, month,
+            )
         without_slot = set(result.wants_without_slot)
         return OnCallGenerationResponse(
             status=OnCallGenerationStatus.OPTIMAL if result.is_optimal else OnCallGenerationStatus.FEASIBLE,
