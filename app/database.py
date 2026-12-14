@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 USER = os.getenv("POSTGRES_USER")
-PASSWORD = quote_plus(os.getenv("POSTGRES_PASSWORD"))
+PASSWORD = quote_plus(os.environ["POSTGRES_PASSWORD"])
 HOST = os.getenv("POSTGRES_HOST")
 PORT = os.getenv("POSTGRES_PORT")
 DBNAME = os.getenv("POSTGRES_DB_NAME")

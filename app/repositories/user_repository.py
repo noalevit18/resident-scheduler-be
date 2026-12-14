@@ -1,6 +1,6 @@
 from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
-from app.schemas.schemas import UserResponse, UserCreate
+from app.schemas.schemas import User, UserResponse
 from app.models.models import User as UserModel, Unit as UnitModel
 from uuid import UUID
 
@@ -69,7 +69,7 @@ class UserRepository:
             query = query.filter(UserModel.is_deleted.is_(False))
         return [UserResponse.model_validate(u) for u in query.all()]
 
-    def create(self, data: UserCreate):
+    def create(self, data: User):
         payload = data.model_dump(exclude={"id", "created_at", "updated_at"})
         db_obj = UserModel(**payload)
         self.db.add(db_obj)

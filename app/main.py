@@ -18,7 +18,7 @@ from sqlalchemy import text
 from app.database import engine
 from app.routers import (
     special_dates_router, staff_router, staff_settings_router, station_router, senior_router,
-    constraint_router, on_call_router, staff_member_submission_router, schedule_router, user_router, metadata_router
+    constraint_router, on_call_router, external_on_call_physician_router, on_call_constraint_router, staff_member_submission_router, schedule_router, user_router, metadata_router
 )
 from app.services.authorization_service import AuthorizationError
 
@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Resident Scheduler API", lifespan=lifespan)
 
-allowed_origins_raw = os.getenv("ALLOWED_CORS_ORIGINS", "http://localhost:3000,http://localhost:3002")
+allowed_origins_raw = os.getenv("ALLOWED_CORS_ORIGINS", "http://localhost:3000,http://localhost:3001")
 ORIGINS = [origin.strip() for origin in allowed_origins_raw.split(",") if origin.strip()]
 # Apply the middleware
 app.add_middleware(
@@ -58,6 +58,8 @@ app.include_router(station_router.router, prefix="/api")
 app.include_router(senior_router.router, prefix="/api")
 app.include_router(constraint_router.router, prefix="/api")
 app.include_router(on_call_router.router, prefix="/api")
+app.include_router(external_on_call_physician_router.router, prefix="/api")
+app.include_router(on_call_constraint_router.router, prefix="/api")
 app.include_router(staff_member_submission_router.router, prefix="/api")
 app.include_router(schedule_router.router, prefix="/api")
 app.include_router(metadata_router.router, prefix="/api")

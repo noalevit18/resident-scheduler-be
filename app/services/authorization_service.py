@@ -78,7 +78,8 @@ class AuthorizationService:
             result = self.account_id_for_unit(user.unit_id)
         else:
             result = None
-        self._account_id_cache[user.id] = result
+        if user.id is not None:
+            self._account_id_cache[user.id] = result
         return result
 
     def user_division_id(self, user: UserResponse) -> Optional[UUID]:

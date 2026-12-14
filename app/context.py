@@ -31,7 +31,7 @@ def get_current_user_label() -> str:
     return user.get("name") or user.get("email") or "unknown"
 
 
-async def bind_current_user(current_user: dict = Depends(get_current_user)):
+async def bind_current_user(current_user: CurrentUser = Depends(get_current_user)):
     """Route dependency: verifies the Firebase token (via app.auth.get_current_user)
     and stores the decoded claims in a request-scoped ContextVar, so downstream
     service/repository code can read the acting user via get_current_user_label()
