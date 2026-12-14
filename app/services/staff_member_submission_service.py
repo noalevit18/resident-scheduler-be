@@ -70,10 +70,10 @@ class StaffMemberSubmissionService:
         return self.repository.has_member_submitted(unit_id, staff_member.id, month)
 
     def get_submission_status(self, unit_id: UUID, month: str):
-        """One row per staff member in the unit, flagging whether they have
+        """One row per resident in the unit, flagging whether they have
         submitted anything (any entry, including the general comment) for
         this month yet."""
-        members = self.staff_service.get_all_members(unit_id)
+        members = self.staff_service.get_residents(unit_id)
         submitted_ids = self.repository.get_submitted_staff_ids(unit_id, month)
         return [
             {"staff_member_id": m.id, "name": m.name, "submitted": m.id in submitted_ids}

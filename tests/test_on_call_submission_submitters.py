@@ -93,7 +93,7 @@ class FakeStaffService:
             raise ValueError("Logged-in user has no staff member record in this unit")
         return SimpleNamespace(id=staff_id)
 
-    def get_all_members(self, unit_id: UUID) -> list[Any]:
+    def get_residents(self, unit_id: UUID) -> list[Any]:
         return []
 
 

@@ -24,6 +24,8 @@ from app.context import get_current_user_label
 
 logger = logging.getLogger(__name__)
 
+REMOVAL_ATTEMPTS = 3
+
 
 class ScheduleValidationError(Exception):
     def __init__(self, code: str, message: str):
@@ -78,6 +80,7 @@ class ScheduleService:
                     ScheduleAssignmentEntry(
                         staff_member_id=a.staff_member_id,
                         external_physician_id=a.external_on_call_physician_id,
+                        senior_id=a.senior_id,
                         is_stand_by=a.is_stand_by,
                     )
                     for a in row.assignments
@@ -164,8 +167,8 @@ class ScheduleService:
             for station in day.stations:
                 station_staff_ids = [a.staff_member_id for a in station.assignments if a.staff_member_id]
                 station_external_ids = [a.external_physician_id for a in station.assignments if a.external_physician_id]
-                if (len(station_staff_ids) != len(set(station_staff_ids))
-                        or len(station_external_ids) != len(set(station_external_ids))):
+                station_senior_ids = [a.senior_id for a in station.assignments if a.senior_id]
+                if any(len(ids) != len(set(ids)) for ids in (station_staff_ids, station_external_ids, station_senior_ids)):
                     raise ScheduleValidationError(
                         "schedule_duplicate_assignment",
                         f"Someone is assigned more than once to the same station on {day.date}",
@@ -199,7 +202,10 @@ class ScheduleService:
         return stations
 
     def _validate_seniors(self, days: List[ScheduleDayEntry], unit_id: UUID) -> None:
-        senior_ids = {day.senior_id for day in days if day.senior_id}
+        """Both the days' seniors and those assigned to attendings' stations."""
+        senior_ids = {day.senior_id for day in days if day.senior_id} | {
+            a.senior_id for day in days for station in day.stations for a in station.assignments if a.senior_id
+        }
         if senior_ids - self.senior_service.get_unit_senior_ids(list(senior_ids), unit_id):
             raise ScheduleValidationError("schedule_senior_not_found", "One or more seniors are not in this unit")
 
@@ -332,18 +338,27 @@ class ScheduleService:
         special_dates = self.special_date_repository.get_types_for_unit(unit_id, start, end)
 
         days, changed = [], False
-        for stored in self._to_days(latest):
-            day = ScheduleDayEntry(
-                date=stored.date, senior_id=stored.senior_id,
-                stations=[ScheduleStationEntry(**s.model_dump(exclude={"id"})) for s in stored.stations],
-            )
+        for day in self._to_day_entries(latest):
             applies = day.stations and day.date >= from_date
             merged = merge_day(day, versions_by_station, pinned_ids, order_by_station, special_dates) if applies else None
             changed = changed or merged is not None
             days.append(merged or day)
-        if not changed:
-            return False
+        return changed and self._save_synced_month(unit_id, month, latest, days, created_by)
 
+    def _to_day_entries(self, version_row: ScheduleVersion) -> List[ScheduleDayEntry]:
+        """A saved version's days, as a save takes them."""
+        return [
+            ScheduleDayEntry(
+                date=stored.date, senior_id=stored.senior_id,
+                stations=[ScheduleStationEntry(**s.model_dump(exclude={"id"})) for s in stored.stations],
+            )
+            for stored in self._to_days(version_row)
+        ]
+
+    def _save_synced_month(
+        self, unit_id: UUID, month: str, latest: ScheduleVersion, days: List[ScheduleDayEntry], created_by: Optional[UUID],
+    ) -> bool:
+        """Saves `days` as a new version over `latest`, keeping its published state and sources. Returns whether it saved."""
         referenced = {s.station_id for d in days for s in d.stations if s.station_id is not None}
         try:
             self.repository.save_snapshot(
@@ -351,7 +366,7 @@ class ScheduleService:
                 latest.constraints_version, latest.on_call_version, base_version=latest.version,
             )
         except ScheduleVersionConflictError:
-            logger.warning("Station sync skipped: month %s changed meanwhile (unit_id=%s)", month, unit_id)
+            logger.warning("Schedule sync skipped: month %s changed meanwhile (unit_id=%s)", month, unit_id)
             return False
         return True
 
@@ -371,3 +386,34 @@ class ScheduleService:
             effective_from, synced, unit_id, get_current_user_label(),
         )
         return synced
+
+    # --- staff changes ---
+
+    def remove_staff_member(self, staff_member_id: UUID, from_month: str, created_by: Optional[UUID]) -> List[Tuple[UUID, str]]:
+        """Takes a staff member out of every station of the schedules saved for `from_month` and later, each as a new
+        version: their unit's, and the nurtured units' they rotate into. Returns the (unit id, month)s that got one."""
+        synced = [
+            (unit_id, month) for unit_id, month in self.repository.get_months_with_staff_member(staff_member_id, from_month)
+            if self._remove_from_month(unit_id, month, staff_member_id, created_by)
+        ]
+        logger.info(
+            "Removed staff member %s from %s on from schedules %s by %s",
+            staff_member_id, from_month, [(str(unit_id), month) for unit_id, month in synced], get_current_user_label(),
+        )
+        return synced
+
+    def _remove_from_month(self, unit_id: UUID, month: str, staff_member_id: UUID, created_by: Optional[UUID]) -> bool:
+        """Retries over the newer version when the month is saved meanwhile. Returns whether it saved."""
+        for _ in range(REMOVAL_ATTEMPTS):
+            latest = self.repository.get_version_status(unit_id, month)
+            if not latest:
+                return False
+            days = self._to_day_entries(latest)
+            stations = [station for day in days for station in day.stations]
+            if not any(a.staff_member_id == staff_member_id for station in stations for a in station.assignments):
+                return False
+            for station in stations:
+                station.assignments = [a for a in station.assignments if a.staff_member_id != staff_member_id]
+            if self._save_synced_month(unit_id, month, latest, days, created_by):
+                return True
+        return False

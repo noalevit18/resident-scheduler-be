@@ -1,12 +1,15 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from uuid import UUID
-from app.schemas.schemas import StaffCreate, StaffUpdate, StaffResponse
-from app.services.staff_service import StaffService
+from app.schemas.schemas import StaffCreate, StaffMove, StaffUpdate, StaffResponse
+from app.models.models import StaffType
+from app.services.schedule_service import ScheduleService
+from app.services.staff_service import StaffService, StaffTypeError
 from app.services.authorization_service import AuthorizationService
 from app.services.unit_service import UnitService
-from app.dependencies import get_staff_service, get_authorization_service, get_unit_service
+from app.dependencies import get_schedule_service, get_staff_service, get_authorization_service, get_unit_service
 from app.context import bind_current_user
 
 router = APIRouter(prefix="/staff", tags=["staff"])
@@ -76,9 +79,12 @@ def update_member(
     unit_id: UUID,
     update_data: StaffUpdate,
     service: StaffService = Depends(get_staff_service),
+    schedule_service: ScheduleService = Depends(get_schedule_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
+    """Archiving a member also takes them out of the schedules saved for the archive month and later, in every unit
+    they're assigned in. Restoring one who has another active record in the unit (they were moved) is refused."""
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_unit(user, unit_id)
     authz.require_admin_role(user)
@@ -86,7 +92,36 @@ def update_member(
     if not member_data:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No fields to update")
     try:
-        return service.update_member(member_id, unit_id, member_data)
+        updated = service.update_member(member_id, unit_id, member_data)
+        if member_data.get("archived_since"):
+            schedule_service.remove_staff_member(member_id, member_data["archived_since"], user.id)
+        return updated
+    except StaffTypeError as e:
+        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+@router.post("/{member_id}/move", response_model=StaffResponse)
+def move_member(
+    member_id: UUID,
+    unit_id: UUID,
+    data: StaffMove,
+    service: StaffService = Depends(get_staff_service),
+    schedule_service: ScheduleService = Depends(get_schedule_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """Moves a resident to non-resident staff, or back, from a month on, taking them out of the
+    schedules saved for that month and later, in every unit; returns their new record."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
+    try:
+        moved = service.move_member(member_id, unit_id, StaffType(data.staff_type.value), data.month)
+        schedule_service.remove_staff_member(member_id, data.month, user.id)
+        return moved
+    except StaffTypeError as e:
+        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 

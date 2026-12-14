@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from uuid import UUID
 
 from app.context import get_current_user_label
-from app.models.models import SpecialDateType, StationVersion
+from app.models.models import SpecialDateType, StationAssigneeType, StationVersion
 from app.repositories.on_call_generation_repository import (
     GenerationStaffMember,
     GenerationUnit,
@@ -17,6 +17,7 @@ from app.repositories.station_repository import StationRepository, version_in_ef
 from app.schemas.schemas import (
     OnCallDailyStaffingResponse,
     OnCallGenerationRequest,
+    OnCallGenerationResident,
     OnCallGenerationResponse,
     OnCallGenerationShift,
     OnCallGenerationStatus,
@@ -120,7 +121,11 @@ def required_daily_staff(
         total = 0
         for versions in versions_by_station.values():
             version = version_in_effect(versions, day)
-            if version and not version.optional and not version.is_secondary and is_version_active_on_date(version, day, special_types):
+            if (
+                version and version.assignee_type == StationAssigneeType.RESIDENT
+                and not version.optional and not version.is_secondary
+                and is_version_active_on_date(version, day, special_types)
+            ):
                 total += daily_minimum(version, day, special_types)
         if total > 0:
             required[day] = total
@@ -292,6 +297,11 @@ class OnCallGenerationService:
                         weekend_shifts[UUID(resident_id)] += 1
         return on_call_days, weekend_shifts
 
+    def _residents_only(self, sent: list[OnCallGenerationResident]) -> list[OnCallGenerationResident]:
+        """Without any other staff the page may have sent: only residents and external physicians are given shifts."""
+        others = self.repository.non_resident_ids([resident.id for resident in sent if not resident.is_external])
+        return [resident for resident in sent if resident.id not in others]
+
     # --- Generation ---
 
     def generate(self, division_id: UUID, month: str, data: OnCallGenerationRequest) -> OnCallGenerationResponse:
@@ -322,7 +332,7 @@ class OnCallGenerationService:
                     preferences=dict(resident.preferences),
                     previous_weekend_shifts=previous_weekend_shifts[resident.id],
                 )
-                for resident in data.residents
+                for resident in self._residents_only(data.residents)
             ],
             slots=[
                 SolverSlot(
@@ -426,7 +436,7 @@ class OnCallGenerationService:
                         preferences=dict(resident.preferences),
                         previous_weekend_shifts=previous_weekend_shifts[resident.id],
                     )
-                    for resident in data.residents if resident.unit_id == data.unit_id
+                    for resident in self._residents_only(data.residents) if resident.unit_id == data.unit_id
                 ],
                 slots=[],
                 on_call_days=dict(on_call_days),

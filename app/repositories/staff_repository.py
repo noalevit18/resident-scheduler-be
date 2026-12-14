@@ -3,7 +3,7 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models.models import (
-    ExternalOnCallPhysician, OnCallStation, OnCallStationMapping, StaffMember, StaffRotation, Station, Unit,
+    ExternalOnCallPhysician, OnCallStation, OnCallStationMapping, StaffMember, StaffRotation, StaffType, Station, Unit,
 )
 from app.repositories.on_call_shift_repository import OnCallShiftRepository
 from app.schemas.schemas import StaffCreate
@@ -165,8 +165,12 @@ class StaffRepository:
             return set()
         return set(ids) & self._attached_on_call_member_ids(unit_id, month)
 
-    def get_by_user_id(self, user_id: UUID, unit_id: UUID):
-        return self.db.query(StaffMember).filter(StaffMember.user_id == user_id, StaffMember.unit_id == unit_id).first()
+    def get_resident_by_user_id(self, user_id: UUID, unit_id: UUID):
+        """The unit's resident linked to the user. One who was moved to non-resident staff and back has a record per
+        period: the one still active wins, then the latest."""
+        return self.db.query(StaffMember).filter(
+            StaffMember.user_id == user_id, StaffMember.unit_id == unit_id, StaffMember.staff_type == StaffType.RESIDENT,
+        ).order_by(StaffMember.archived_since.desc().nulls_first(), StaffMember.active_since.desc()).first()
 
     def create(self, staff_data: StaffCreate):
         db_staff = StaffMember(**staff_data.model_dump())
@@ -183,6 +187,16 @@ class StaffRepository:
             self.db.commit()
             return obj
         return None
+
+    def move(self, member: StaffMember, staff_type: StaffType, month: str) -> StaffMember:
+        """Archives `member` from `month` and adds them anew, as `staff_type`, from that month."""
+        member.archived_since = month
+        moved = StaffMember(
+            unit_id=member.unit_id, user_id=member.user_id, name=member.name, staff_type=staff_type, active_since=month,
+        )
+        self.db.add(moved)
+        self.db.commit()
+        return moved
 
     def delete(self, member_id: UUID, unit_id: UUID):
         obj = self.db.query(StaffMember).filter(StaffMember.id == member_id, StaffMember.unit_id == unit_id).first()

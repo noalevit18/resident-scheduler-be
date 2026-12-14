@@ -45,6 +45,26 @@ class StaffRole(str, enum.Enum):
     CLERK = "clerk"
 
 
+class StaffType(str, enum.Enum):
+    """What a staff member is to their unit's schedules. Only residents rotate
+    and are placed by the generators (daily and on-call); the others are
+    assigned by hand, to stations of their own type."""
+    RESIDENT = "resident"
+    INTERN = "intern"
+    # Non-rotating staff: e.g. a department's permanent experienced employee,
+    # or a general physician visiting for a month.
+    ADDITIONAL = "additional"
+
+
+class StationAssigneeType(str, enum.Enum):
+    """Who a station is staffed by. Attendings are the unit's seniors, the
+    others its staff members of the matching StaffType."""
+    RESIDENT = "resident"
+    ATTENDING = "attending"
+    INTERN = "intern"
+    ADDITIONAL = "additional"
+
+
 class SpecialDateType(str, enum.Enum):
     PARTIAL_DAY = "partial_day"
     SABBATICAL = "sabbatical"
@@ -176,6 +196,9 @@ class StaffMember(Base):
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     unit_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
+    staff_type: Mapped[StaffType] = mapped_column(
+        SQLEnum(StaffType, name="staff_type"), default=StaffType.RESIDENT, server_default="RESIDENT", nullable=False,
+    )
     month_rotation: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     month_certifications: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     # {"YYYY-MM": {"<on_call_station_id>": rank}} — on-call stations the member is
@@ -348,6 +371,8 @@ class Station(Base):
     border_color: Mapped[Optional[str]] = mapped_column(Text)
     text_color: Mapped[Optional[str]] = mapped_column(Text)
     optional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Whether the schedule generator fills the station, with staff of its assignee_type.
+    include_in_generation: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
     min_staff_members: Mapped[Optional[int]] = mapped_column(Integer)
     min_staff_on_sabbatical: Mapped[Optional[int]] = mapped_column(Integer)
     min_staff_on_half_day: Mapped[Optional[int]] = mapped_column(Integer)
@@ -360,6 +385,10 @@ class Station(Base):
     active_on_sabbatical: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     active_on_half_day: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     prefer_day_before_on_call: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    assignee_type: Mapped[StationAssigneeType] = mapped_column(
+        SQLEnum(StationAssigneeType, name="station_assignee_type"),
+        default=StationAssigneeType.RESIDENT, server_default="RESIDENT", nullable=False,
+    )
     # The Firestore `stations` doc id this row was migrated from (NULL for
     # stations created through the API) — lets the migration script upsert.
     firestore_id: Mapped[Optional[str]] = mapped_column(Text)
@@ -390,6 +419,7 @@ class StationVersion(Base):
     secondary_to: Mapped[List[int]] = mapped_column(ARRAY(Integer), default=list, server_default=text("'{}'"), nullable=False)
     certification_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("staff_certifications.id", ondelete="SET NULL"))
     optional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    include_in_generation: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
     min_staff_members: Mapped[Optional[int]] = mapped_column(Integer)
     min_staff_on_sabbatical: Mapped[Optional[int]] = mapped_column(Integer)
     min_staff_on_half_day: Mapped[Optional[int]] = mapped_column(Integer)
@@ -401,6 +431,10 @@ class StationVersion(Base):
     active_on_sabbatical: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     active_on_half_day: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     prefer_day_before_on_call: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    assignee_type: Mapped[StationAssigneeType] = mapped_column(
+        SQLEnum(StationAssigneeType, name="station_assignee_type", create_type=False),
+        default=StationAssigneeType.RESIDENT, server_default="RESIDENT", nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
 
@@ -914,8 +948,8 @@ class ScheduleStation(Base):
 
 
 class ScheduleAssignment(Base):
-    """One person on one schedule station: a staff member or an external
-    physician (exactly one of the two)."""
+    """One person on one schedule station: a staff member, an external
+    physician or a senior (exactly one of the three)."""
     __tablename__ = "schedule_assignments"
     __table_args__ = (
         UniqueConstraint("schedule_station_id", "staff_member_id", name="schedule_assignments_station_staff_member_key"),
@@ -923,8 +957,9 @@ class ScheduleAssignment(Base):
             "schedule_station_id", "external_on_call_physician_id",
             name="schedule_assignments_station_external_physician_key",
         ),
+        UniqueConstraint("schedule_station_id", "senior_id", name="schedule_assignments_station_senior_key"),
         CheckConstraint(
-            "(staff_member_id IS NULL) <> (external_on_call_physician_id IS NULL)",
+            "num_nonnulls(staff_member_id, external_on_call_physician_id, senior_id) = 1",
             name="schedule_assignments_one_assignee_check",
         ),
     )
@@ -934,6 +969,7 @@ class ScheduleAssignment(Base):
     external_on_call_physician_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("external_on_call_physicians.id", ondelete="RESTRICT"), nullable=True,
     )
+    senior_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("seniors.id", ondelete="RESTRICT"), nullable=True)
     is_stand_by: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
 
     schedule_station: Mapped["ScheduleStation"] = relationship("ScheduleStation", back_populates="assignments")

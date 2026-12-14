@@ -64,6 +64,20 @@ class ScheduleRepository:
         )
         return [row.month for row in rows]
 
+    def get_months_with_staff_member(self, staff_member_id: UUID, from_month: str) -> List[Tuple[UUID, str]]:
+        """The (unit id, month) of every schedule, in any unit, with a version that assigns the staff member, from
+        `from_month` on. A resident is also in the schedules of the nurtured units they work in."""
+        rows = (
+            self.db.query(ScheduleVersion.unit_id, ScheduleVersion.month)
+            .join(ScheduleStation, ScheduleStation.schedule_version_id == ScheduleVersion.id)
+            .join(ScheduleAssignment, ScheduleAssignment.schedule_station_id == ScheduleStation.id)
+            .filter(ScheduleAssignment.staff_member_id == staff_member_id, ScheduleVersion.month >= from_month)
+            .distinct()
+            .order_by(ScheduleVersion.month, ScheduleVersion.unit_id)
+            .all()
+        )
+        return [(row.unit_id, row.month) for row in rows]
+
     def get_version_history(self, unit_id: UUID, month: str) -> List[ScheduleVersion]:
         return (
             self.db.query(ScheduleVersion)
@@ -160,6 +174,7 @@ class ScheduleRepository:
                 schedule_station_id=station_row.id,
                 staff_member_id=assignment.staff_member_id,
                 external_on_call_physician_id=assignment.external_physician_id,
+                senior_id=assignment.senior_id,
                 is_stand_by=assignment.is_stand_by,
             )
             for station_row, entry in station_pairs
