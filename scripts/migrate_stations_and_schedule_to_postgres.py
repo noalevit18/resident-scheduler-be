@@ -274,6 +274,7 @@ def station_fields(data: dict, certification_ids: dict, label: str, report: list
         "border_color": color.get("border"),
         "text_color": color.get("text"),
         "optional": bool(data.get("optional", False)),
+        "include_in_generation": not data.get("optional", False),
         "min_staff_members": parse_int(data.get("minResidents")),
         **saturday_fields(data, label),
         **recurrence_fields(data, label, report),

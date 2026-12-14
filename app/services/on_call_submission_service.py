@@ -90,13 +90,13 @@ class OnCallSubmissionService:
         return self.repository.get_by_submitter_month(unit_id, target, month)
 
     def get_submission_status(self, unit_id: UUID, month: str):
-        """One row per staff member and per external physician active in the
+        """One row per resident and per external physician active in the
         month, flagging whether they have submitted the on-call form (anything,
         including "empty") this month."""
         submitted_staff_ids, submitted_external_ids = self.repository.get_submitted_ids(unit_id, month)
         staff_rows = [
             {"staff_member_id": m.id, "name": m.name, "submitted": m.id in submitted_staff_ids}
-            for m in self.staff_service.get_all_members(unit_id)
+            for m in self.staff_service.get_residents(unit_id)
         ]
         external_rows = [
             {"external_physician_id": p.id, "name": p.name, "submitted": p.id in submitted_external_ids}

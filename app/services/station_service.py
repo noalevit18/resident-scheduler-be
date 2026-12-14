@@ -3,7 +3,7 @@ from datetime import date
 from typing import Optional
 from uuid import UUID
 
-from app.models.models import Station, StationVersion
+from app.models.models import Station, StationAssigneeType, StationVersion
 from app.repositories.station_repository import StationRepository, version_in_effect
 from app.schemas.schemas import StationCreate, StationResponse, StationUpdate, StationVersionResponse
 from app.services.on_call_station_service import OnCallStationService
@@ -21,7 +21,7 @@ VERSIONED_STATION_FIELDS = (
     "is_default", "is_secondary", "secondary_to", "certification_id", "optional", "min_staff_members", "min_staff_on_sabbatical",
     "min_staff_on_half_day", "active_days", "recurrence_type",
     "recurrence_interval", "recurrence_base_date", "enable_stand_by", "active_on_sabbatical", "active_on_half_day",
-    "prefer_day_before_on_call",
+    "prefer_day_before_on_call", "assignee_type", "include_in_generation",
 )
 # The versioned fields deciding which days a station is active; a change to
 # any of them can't take effect in a past month.
@@ -106,6 +106,22 @@ class StationService:
                 "prefer_day_before_on_call requires at least one mapped on-call station",
             )
 
+    def _validate_assignee_type(self, config: dict, on_call_station_ids: list[int]) -> None:
+        """The rules the generators place residents by (default station,
+        secondary stations, certifications, on-call links) mean nothing on a
+        station of any other staff."""
+        if config["assignee_type"] == StationAssigneeType.RESIDENT:
+            return
+        resident_rules = [
+            name for name in ("is_default", "is_secondary", "certification_id", "prefer_day_before_on_call") if config.get(name)
+        ]
+        if on_call_station_ids:
+            resident_rules.append("on_call_station_ids")
+        if resident_rules:
+            raise StationValidationError(
+                "station_resident_only_rules", f"Only a residents' station can have: {', '.join(resident_rules)}",
+            )
+
     def _validate_secondary_to(
         self, unit_id: UUID, station_id: Optional[int], is_secondary: bool, secondary_to: list[int],
     ) -> None:
@@ -122,6 +138,10 @@ class StationService:
         found = self.repository.get_by_ids(list(set(secondary_to)), unit_id, include_deleted=False)
         if set(secondary_to) - set(found.keys()):
             raise StationValidationError("station_secondary_to_not_found", "One or more secondary_to stations are not in this unit")
+        if any(station.assignee_type != StationAssigneeType.RESIDENT for station in found.values()):
+            raise StationValidationError(
+                "station_secondary_to_not_residents", "A station can only be secondary to residents' stations",
+            )
 
     def _validate_recurrence_not_in_past(self, changed: dict, effective_from: Optional[date]) -> None:
         """Past months may only take changes outside the recurrence: a change
@@ -189,6 +209,7 @@ class StationService:
     def create_station(self, data: StationCreate, created_by: Optional[UUID]) -> StationResponse:
         self._validate_on_call_station_ids(data.unit_id, data.on_call_station_ids)
         self._validate_prefer_day_before_on_call(data.prefer_day_before_on_call, data.on_call_station_ids)
+        self._validate_assignee_type(data.model_dump(), data.on_call_station_ids)
         if not data.is_secondary:
             data = data.model_copy(update={"secondary_to": []})
         self._validate_secondary_to(data.unit_id, None, data.is_secondary, data.secondary_to)
@@ -236,6 +257,7 @@ class StationService:
         )
         self._validate_on_call_station_ids(unit_id, data.on_call_station_ids)
         self._validate_prefer_day_before_on_call(changed.get("prefer_day_before_on_call", base_config["prefer_day_before_on_call"]), on_call_ids)
+        self._validate_assignee_type({**base_config, **changed}, on_call_ids)
 
         self.repository.apply_fields(station, {k: v for k, v in sent.items() if k in GLOBAL_STATION_FIELDS})
         if changed and data.effective_from is not None:  # always set when changed: checked above

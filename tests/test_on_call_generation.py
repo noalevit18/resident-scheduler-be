@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from ortools.sat.python import cp_model
 
-from app.models.models import RecurrenceType, SpecialDateType
+from app.models.models import RecurrenceType, SpecialDateType, StationAssigneeType
 from app.repositories.on_call_generation_repository import GenerationStaffMember, GenerationUnit
 from app.schemas.schemas import (
     OnCallGenerationRequest,
@@ -513,6 +513,7 @@ class FakeVersion:
     min_staff_members: Optional[int] = 2
     min_staff_on_half_day: Optional[int] = 1
     min_staff_on_sabbatical: Optional[int] = None
+    assignee_type: StationAssigneeType = StationAssigneeType.RESIDENT
 
 
 def test_required_daily_staff_sums_the_mandatory_stations_active_that_day() -> None:

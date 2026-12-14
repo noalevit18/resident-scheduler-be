@@ -16,6 +16,7 @@ from app.models.models import (
     OnCallStation,
     StaffMember,
     StaffRotation,
+    StaffType,
     Unit,
     UnitMode,
 )
@@ -56,6 +57,7 @@ class OnCallGenerationRepository:
         return [GenerationUnit(row.id, row.is_nurtured, row.min_rotational_residents) for row in rows]
 
     def staff_members(self, unit_ids: list[UUID]) -> list[GenerationStaffMember]:
+        """The units' residents: the rest of their staff is never generated."""
         if not unit_ids:
             return []
         rows = (
@@ -63,13 +65,24 @@ class OnCallGenerationRepository:
                 StaffMember.id, StaffMember.unit_id, StaffMember.month_rotation,
                 StaffMember.active_since, StaffMember.archived_since,
             )
-            .filter(StaffMember.unit_id.in_(unit_ids))
+            .filter(StaffMember.unit_id.in_(unit_ids), StaffMember.staff_type == StaffType.RESIDENT)
             .all()
         )
         return [
             GenerationStaffMember(row.id, row.unit_id, row.month_rotation or {}, row.active_since, row.archived_since)
             for row in rows
         ]
+
+    def non_resident_ids(self, member_ids: list[UUID]) -> set[UUID]:
+        """Those of `member_ids` who are staff other than residents: assigned by hand, never generated."""
+        if not member_ids:
+            return set()
+        rows = (
+            self.db.query(StaffMember.id)
+            .filter(StaffMember.id.in_(member_ids), StaffMember.staff_type != StaffType.RESIDENT)
+            .all()
+        )
+        return {row.id for row in rows}
 
     def blocked_days(self, unit_ids: list[UUID], month: str) -> dict[date, set[UUID]]:
         """Per day, the staff members out of the daily schedule: a blocking constraint (vacation, army…) in the

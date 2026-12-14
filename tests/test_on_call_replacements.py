@@ -17,7 +17,7 @@ from app.dependencies import (
 )
 from app.repositories.on_call_generation_repository import GenerationUnit
 from app.routers import on_call_router
-from app.schemas.schemas import OnCallReplacementRequest
+from app.schemas.schemas import OnCallGenerationRequest, OnCallReplacementRequest
 from app.services.authorization_service import AuthorizationError
 from app.services.on_call_generation_service import OnCallGenerationError, OnCallGenerationService
 from app.services.on_call_replacement_solver import ReplacementInput, ReplacementOption, find_replacements
@@ -306,6 +306,9 @@ def test_a_full_months_options_come_fast() -> None:
 
 # --- Service ---
 
+RESIDENT, ADDITIONAL_STAFF = uuid4(), uuid4()
+
+
 class Repository:
     def residents_units(self, division_id: UUID) -> list[GenerationUnit]:
         return [GenerationUnit(UNIT, False, None), GenerationUnit(OTHER_UNIT, False, None)]
@@ -324,6 +327,9 @@ class Repository:
 
     def staff_members(self, unit_ids: list[UUID]) -> list:
         return []
+
+    def non_resident_ids(self, member_ids: list[UUID]) -> set[UUID]:
+        return {ADDITIONAL_STAFF} & set(member_ids)
 
 
 class Settings:
@@ -365,6 +371,18 @@ def test_the_service_takes_the_left_shift_off_in_every_option() -> None:
     [option] = response.options
     assert [str(entry.resident_id) for entry in option.assigned] == [taker]
     assert [str(entry.resident_id) for entry in option.unassigned] == [leaving]
+
+
+def test_only_residents_are_given_shifts_whatever_staff_the_page_sends() -> None:
+    sent = [{"id": str(id_), "unitId": str(UNIT), "eligibleStationIds": [ER]} for id_ in (RESIDENT, ADDITIONAL_STAFF)]
+    generated = service().generate(uuid4(), "2026-12", OnCallGenerationRequest.model_validate({
+        "unitIds": [str(UNIT)],
+        "residents": sent,
+        "slots": [{"date": "2026-12-10", "stationId": ER, "unitId": str(UNIT), "required": 2}],
+    }))
+    assert [shift.resident_id for shift in generated.shifts] == [RESIDENT]
+    replacements = service().suggest_replacements(uuid4(), "2026-12", request(stationId=ER, residents=sent))
+    assert {shift.resident_id for option in replacements.options for shift in option.assigned} == {RESIDENT}
 
 
 @pytest.mark.parametrize("overrides, code", [

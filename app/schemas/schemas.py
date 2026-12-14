@@ -55,6 +55,19 @@ class StaffRole(str, enum.Enum):
     CLERK = "clerk"
 
 
+class StaffType(str, enum.Enum):
+    RESIDENT = "resident"
+    INTERN = "intern"
+    ADDITIONAL = "additional"
+
+
+class StationAssigneeType(str, enum.Enum):
+    RESIDENT = "resident"
+    ATTENDING = "attending"
+    INTERN = "intern"
+    ADDITIONAL = "additional"
+
+
 class SpecialDateType(str, enum.Enum):
     partial_day = "partial_day"
     sabbatical = "sabbatical"
@@ -266,6 +279,7 @@ MonthOnCallCertifications = Dict[str, Dict[int, OnCallStationRank]]
 
 class Staff(SnakeCaseModel):
     name: str = Field(..., min_length=1, max_length=100)
+    staff_type: StaffType = StaffType.RESIDENT
     user_id: Optional[UUID] = None
     active_since: Optional[str] = None
     archived_since: Optional[str] = None
@@ -279,13 +293,21 @@ class StaffCreate(Staff):
 
 
 class StaffUpdate(SnakeCaseModel):
+    """`staff_type` can't turn a resident into another type or back (see StaffMove)."""
     name: Optional[str] = Field(None, min_length=1, max_length=100)
+    staff_type: Optional[StaffType] = None
     user_id: Optional[UUID] = None
     active_since: Optional[str] = None
     archived_since: Optional[str] = None
     month_rotation: Optional[Dict[str, List[int]]] = None
     month_certifications: Optional[Dict[str, List[int]]] = None
     month_on_call_certifications: Optional[MonthOnCallCertifications] = None
+
+
+class StaffMove(SnakeCaseModel):
+    """Moves a resident to non-resident staff, or back, from `month` on."""
+    staff_type: StaffType
+    month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
 class StaffResponse(Staff):
@@ -628,6 +650,7 @@ class Station(SnakeCaseModel):
     border_color: Optional[str] = None
     text_color: Optional[str] = None
     optional: bool = False
+    include_in_generation: bool = True
     min_staff_members: Optional[int] = None
     min_staff_on_sabbatical: Optional[int] = None
     min_staff_on_half_day: Optional[int] = None
@@ -640,12 +663,20 @@ class Station(SnakeCaseModel):
     active_on_sabbatical: bool = False
     active_on_half_day: bool = False
     prefer_day_before_on_call: bool = False
+    assignee_type: StationAssigneeType = StationAssigneeType.RESIDENT
 
 
 class StationCreate(Station):
     unit_id: UUID
     on_call_station_ids: List[int] = Field(default_factory=list)
     effective_from: date = Field(default_factory=date.today)
+
+    @model_validator(mode="after")
+    def default_include_in_generation(self) -> "StationCreate":
+        """Unless stated, only residents' stations are filled by the generator."""
+        if "include_in_generation" not in self.model_fields_set:
+            self.include_in_generation = self.assignee_type == StationAssigneeType.RESIDENT
+        return self
 
 
 class StationUpdate(SnakeCaseModel):
@@ -666,6 +697,7 @@ class StationUpdate(SnakeCaseModel):
     border_color: Optional[str] = None
     text_color: Optional[str] = None
     optional: Optional[bool] = None
+    include_in_generation: Optional[bool] = None
     min_staff_members: Optional[int] = None
     min_staff_on_sabbatical: Optional[int] = None
     min_staff_on_half_day: Optional[int] = None
@@ -678,6 +710,7 @@ class StationUpdate(SnakeCaseModel):
     active_on_sabbatical: Optional[bool] = None
     active_on_half_day: Optional[bool] = None
     prefer_day_before_on_call: Optional[bool] = None
+    assignee_type: Optional[StationAssigneeType] = None
     on_call_station_ids: Optional[List[int]] = None
     effective_from: Optional[date] = None
 
@@ -722,16 +755,18 @@ class StationResponse(Station):
 # ==========================================
 
 class ScheduleAssignmentEntry(SnakeCaseModel):
-    """A staff member (`staff_member_id`) or one of the unit's external
-    physicians (`external_physician_id`) — exactly one of the two."""
+    """A staff member (`staff_member_id`), one of the unit's external
+    physicians (`external_physician_id`) or one of its seniors (`senior_id`)
+    — exactly one of the three."""
     staff_member_id: Optional[UUID] = None
     external_physician_id: Optional[UUID] = None
+    senior_id: Optional[UUID] = None
     is_stand_by: bool = False
 
     @model_validator(mode="after")
-    def staff_or_external(self):
-        if (self.staff_member_id is None) == (self.external_physician_id is None):
-            raise ValueError("Exactly one of staff_member_id or external_physician_id must be set")
+    def exactly_one_assignee(self):
+        if sum(i is not None for i in (self.staff_member_id, self.external_physician_id, self.senior_id)) != 1:
+            raise ValueError("Exactly one of staff_member_id, external_physician_id or senior_id must be set")
         return self
 
 
