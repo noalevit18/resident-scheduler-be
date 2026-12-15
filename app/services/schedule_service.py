@@ -273,21 +273,29 @@ class ScheduleService:
 
     def get_monthly(
         self, unit_id: UUID, month: str, version: Optional[int] = None, published_only: bool = False,
+        can_view_history: bool = True,
     ) -> MonthlyScheduleResponse:
         """`published_only`: the latest published version (version 0 / empty
-        when nothing is published) — for non-admins and "view as user"."""
+        when nothing is published), for an admin's "view as user". Without
+        `can_view_history` (whoever doesn't manage the unit) the latest
+        published version is the only one there is, whatever is asked for."""
         if version:
             version_row = self.repository.get_version_row(unit_id, month, version)
+            if version_row and not can_view_history:
+                published_row = self.repository.get_latest_published(unit_id, month)
+                if not published_row or published_row.version != version:
+                    version_row = None
             if not version_row:
                 raise ValueError(f"Schedule version {version} not found for {month}")
-        elif published_only:
+        elif published_only or not can_view_history:
             version_row = self.repository.get_latest_published(unit_id, month)
         else:
             version_row = self.repository.get_version_status(unit_id, month)
         return self._to_monthly_response(unit_id, month, version_row)
 
     def get_version_history(self, unit_id: UUID, month: str) -> List[ScheduleHistoryResponse]:
-        return [self._to_history_response(row) for row in self.repository.get_version_history(unit_id, month)]
+        rows = self.repository.get_version_history(unit_id, month)
+        return [self._to_history_response(row) for row in rows]
 
     def update_monthly(
         self, unit_id: UUID, month: str, data: MonthlyScheduleUpdate, created_by: Optional[UUID],

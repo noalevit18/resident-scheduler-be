@@ -11,6 +11,7 @@ from app.schemas.schemas import (
     ConstraintResponse,
     MonthlyConstraintsResponse,
     PullSubmissionsResponse,
+    RotatedOutConstraintsResponse,
     ConstraintHistoryResponse,
     MonthlyConstraintsUpdate,
 )
@@ -18,11 +19,13 @@ from app.models.models import ConstraintTypeScope
 from app.services.constraint_service import ConstraintService
 from app.services.constraint_type_service import ConstraintTypeService
 from app.services.authorization_service import AuthorizationService
+from app.services.schedule_privacy_service import SchedulePrivacyService
 from app.repositories.constraint_repository import MONTH_PATTERN, VersionConflictError
 from app.dependencies import (
     get_constraint_service,
     get_constraint_type_service,
     get_authorization_service,
+    get_schedule_privacy_service,
 )
 from app.context import bind_current_user
 
@@ -41,12 +44,17 @@ def _validate_month(month: str) -> None:
 def get_constraints(
     unit_id: UUID, month: str, version_id: int | None = None,
     service: ConstraintService = Depends(get_constraint_service),
+    privacy_service: SchedulePrivacyService = Depends(get_schedule_privacy_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
+    """The month's latest constraints. A specific version (`version_id`) is history, for admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
+    privacy_service.require_visible(user, unit_id)
+    if version_id is not None:
+        authz.require_admin_role(user)
     return service.get_monthly_constraints(unit_id, month, version_id)
 
 
@@ -73,6 +81,22 @@ def update_constraints(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
+@router.get("/rotatedOut", response_model=RotatedOutConstraintsResponse)
+def get_rotated_out_constraints(
+    unit_id: UUID, month: str,
+    service: ConstraintService = Depends(get_constraint_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The constraints that the unit's own residents have this month in the nurtured units they rotate into, where they
+    submit their requests: a request is listed once that unit has pulled it. For the (home) unit's admins only."""
+    _validate_month(month)
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
+    return service.get_rotated_out_constraints(unit_id, month)
+
+
 @router.get("/history", response_model=list[ConstraintHistoryResponse])
 def get_constraint_history(
     unit_id: UUID, month: str,
@@ -81,10 +105,11 @@ def get_constraint_history(
     current_user: dict = Depends(bind_current_user),
 ):
     """History of saved versions for this unit+month's constraints calendar
-    — when each was created and by whom — newest first."""
+    — when each was created and by whom — newest first. For the unit's admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit_view(user, unit_id)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
     return service.get_version_history(unit_id, month)
 
 

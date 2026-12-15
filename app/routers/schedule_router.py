@@ -5,9 +5,10 @@ from uuid import UUID
 from app.schemas.schemas import MonthlyScheduleUpdate, MonthlyScheduleResponse, ScheduleHistoryResponse
 from app.services.schedule_service import ScheduleService, ScheduleValidationError
 from app.services.authorization_service import AuthorizationService
+from app.services.schedule_privacy_service import SchedulePrivacyService
 from app.repositories.on_call_shift_repository import MONTH_PATTERN
 from app.repositories.schedule_repository import ScheduleVersionConflictError
-from app.dependencies import get_schedule_service, get_authorization_service
+from app.dependencies import get_schedule_privacy_service, get_schedule_service, get_authorization_service
 from app.context import bind_current_user
 
 router = APIRouter(prefix="/schedule", tags=["schedule"])
@@ -22,14 +23,18 @@ def _validate_month(month: str) -> None:
 def get_schedule(
     unit_id: UUID, month: str, version: int | None = None, published_only: bool = False,
     service: ScheduleService = Depends(get_schedule_service),
+    privacy_service: SchedulePrivacyService = Depends(get_schedule_privacy_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
+    privacy_service.require_visible(user, unit_id)
     try:
-        return service.get_monthly(unit_id, month, version, published_only)
+        return service.get_monthly(
+            unit_id, month, version, published_only, can_view_history=authz.can_edit_unit(user, unit_id),
+        )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
@@ -60,9 +65,11 @@ def get_schedule_history(
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
+    """Every saved version, drafts included, newest first. For the unit's admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit_view(user, unit_id)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
     return service.get_version_history(unit_id, month)
 
 

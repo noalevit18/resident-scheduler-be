@@ -209,6 +209,26 @@ class UnitResponse(Unit):
     created_at: datetime
 
 
+HEX_COLOR_PATTERN = r"^#[0-9a-fA-F]{6}$"
+
+
+class UnitSettingsWrite(SnakeCaseModel):
+    """The settings a unit's admin manages; replaces them all."""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    # The unit's "#rrggbb" color in the on-call schedule; None: the default one.
+    on_call_color: Optional[Annotated[str, StringConstraints(pattern=HEX_COLOR_PATTERN, to_lower=True)]] = None
+    # Nurtured units only.
+    min_rotational_residents: Optional[int] = Field(None, ge=0)
+    # Privacy mode (regular units only): only the unit itself and the permitted units see its daily schedule.
+    is_schedule_private: bool = False
+    permitted_unit_ids: List[UUID] = Field(default_factory=list)
+
+
+class UnitSettingsResponse(UnitSettingsWrite):
+    unit_id: UUID
+    is_nurtured: bool
+
+
 # ==========================================
 # STAFF ROTATION SCHEMAS (Division level)
 # ==========================================
@@ -605,16 +625,6 @@ class OnCallUnitSettingsResponse(SnakeCaseModel):
     priority_station_ids: List[int] = Field(default_factory=list)
 
 
-HEX_COLOR_PATTERN = r"^#[0-9a-fA-F]{6}$"
-
-
-class OnCallUnitColorsWrite(SnakeCaseModel):
-    """Unit id -> its "#rrggbb" on-call color. Only the listed units change."""
-    colors: Dict[UUID, Annotated[str, StringConstraints(pattern=HEX_COLOR_PATTERN, to_lower=True)]]
-
-
-class OnCallUnitColorsResponse(SnakeCaseModel):
-    colors: Dict[UUID, str]
 
 
 ON_CALL_SHIFT_LENGTH_DEFAULT_HOURS = 24
@@ -1180,6 +1190,20 @@ class MonthlyOnCallConstraintsResponse(SnakeCaseModel):
     user_comments: List[ConstraintUserComments]
     # The unit's on-call constraints version these are (0: none saved yet) — what a save's `base_version` names.
     version: int = 0
+
+
+class RotatedOutConstraintResponse(SnakeCaseModel):
+    """A constraint, or a date's Friday ranks (`type_id` null), of residents rotating out to nurtured unit `unit_id`."""
+    unit_id: UUID
+    type_id: Optional[int] = None
+    date: date
+    staff_member_ids: List[UUID]
+    staff_member_ranks: Dict[UUID, int] = Field(default_factory=dict)
+
+
+class RotatedOutConstraintsResponse(SnakeCaseModel):
+    constraints: List[RotatedOutConstraintResponse]
+    user_comments: List[ConstraintUserComments]
 
 
 class PullSubmissionsResponse(SnakeCaseModel):

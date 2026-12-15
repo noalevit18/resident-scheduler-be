@@ -24,6 +24,9 @@ class UserService:
     def get_all_users(self, division_id: UUID):
         return self.repository.get_all(division_id)
 
+    def get_user(self, user_id: UUID) -> Optional[UserResponse]:
+        return self.repository.get_by_id(user_id)
+
     def create_user(self, data: User):
         data = data.model_copy(update={"email": data.email.lower()})
         user = self.repository.create(data)
@@ -31,7 +34,13 @@ class UserService:
         return user
 
     def update_user(self, user_id: UUID, division_id: UUID, user_data: dict):
-        return self.repository.update_user(user_id, division_id, user_data)
+        user = self.repository.update_user(user_id, division_id, user_data)
+        if user:
+            logger.info(
+                "Updated user %s (division_id=%s, fields=%s) by %s",
+                user_id, division_id, sorted(user_data), get_current_user_label(),
+            )
+        return user
 
     def login(self, firebase_uid: str | None, email: str):
         user = None

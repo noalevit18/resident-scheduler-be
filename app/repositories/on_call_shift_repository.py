@@ -73,6 +73,17 @@ class OnCallShiftRepository:
             .all()
         )
 
+    def get_latest_published(self, unit_id: UUID, month: str) -> Optional[MonthOnCallVersion]:
+        return (
+            self.db.query(MonthOnCallVersion)
+            .filter(
+                MonthOnCallVersion.unit_id == unit_id, MonthOnCallVersion.month == month,
+                MonthOnCallVersion.is_published.is_(True),
+            )
+            .order_by(MonthOnCallVersion.version.desc())
+            .first()
+        )
+
     def get_by_version(self, unit_id: UUID, month: str, version: int) -> List[OnCallShift]:
         start, end = month_bounds(month)
         return (

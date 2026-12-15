@@ -161,11 +161,27 @@ class Unit(Base):
     # Nurtured units: the fewest rotational residents that must be present in the
     # unit every day (not on vacation, on-call before/after, etc.). Null = no minimum.
     min_rotational_residents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Privacy mode: the daily schedule is visible only to the unit itself, the nurtured units and
+    # the units listed in unit_schedule_permissions (see SchedulePrivacyService). Ignored for nurtured units.
+    is_schedule_private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     division: Mapped["Division"] = relationship("Division", back_populates="units")
     users: Mapped[List["User"]] = relationship("User", back_populates="unit")
+
+
+class UnitSchedulePermission(Base):
+    """`permitted_unit_id` may view `unit_id`'s daily schedule while that unit's privacy mode is on."""
+    __tablename__ = "unit_schedule_permissions"
+    __table_args__ = (
+        CheckConstraint("unit_id <> permitted_unit_id", name="unit_schedule_permissions_other_unit_check"),
+    )
+
+    unit_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"), primary_key=True)
+    permitted_unit_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"), primary_key=True, index=True,
+    )
 
 
 class StaffRotation(Base):
