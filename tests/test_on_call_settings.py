@@ -11,7 +11,6 @@ from app.schemas.schemas import (
     OnCallStationCreate,
     OnCallStationGroupWrite,
     OnCallStationUpdateEntry,
-    OnCallUnitColorsWrite,
     OnCallUnitSettingsWrite,
     OnCallGeneralSettingsWrite,
 )
@@ -86,7 +85,6 @@ class FakeRepository:
     stations: list[FakeStation]
     units: dict[UUID, str]
     coverage: dict[UUID, list[int]] = field(default_factory=dict)
-    on_call_colors: dict[UUID, str] = field(default_factory=dict)
     without_on_call_shifts: set[UUID] = field(default_factory=set)
     db: FakeDb = field(default_factory=FakeDb)
 
@@ -113,9 +111,6 @@ class FakeRepository:
             self.coverage[unit_id] = list(station_ids)
         else:
             self.coverage.pop(unit_id, None)
-
-    def set_unit_on_call_colors(self, division_id: UUID, colors: dict[UUID, str]) -> None:
-        self.on_call_colors.update(colors)
 
 
 NICU, WARD = uuid4(), uuid4()
@@ -173,29 +168,6 @@ def test_priority_must_be_on_a_covered_station() -> None:
     with pytest.raises(OnCallSettingsError) as error:
         service.update_unit_settings(NICU, DIVISION, OnCallUnitSettingsWrite(station_ids=[1], priority_station_ids=[2]))
     assert error.value.code == "on_call_priority_not_covered"
-    assert not repository.db.committed
-
-
-def test_unit_colors_must_be_hex_and_are_lowercased() -> None:
-    with pytest.raises(ValidationError):
-        OnCallUnitColorsWrite.model_validate({"colors": {str(NICU): "blue"}})
-    assert OnCallUnitColorsWrite.model_validate({"colors": {str(NICU): "#00C07F"}}).colors == {NICU: "#00c07f"}
-
-
-def test_unit_colors_are_saved() -> None:
-    service, repository = _service([])
-    result = service.update_unit_colors(DIVISION, OnCallUnitColorsWrite(colors={NICU: "#0091ff"}))
-    assert repository.on_call_colors == {NICU: "#0091ff"}
-    assert result.colors == {NICU: "#0091ff"}
-    assert repository.db.committed
-
-
-def test_unit_colors_reject_units_outside_the_division() -> None:
-    service, repository = _service([])
-    with pytest.raises(OnCallSettingsError) as error:
-        service.update_unit_colors(DIVISION, OnCallUnitColorsWrite(colors={uuid4(): "#0091ff"}))
-    assert error.value.code == "on_call_unit_not_in_division"
-    assert repository.on_call_colors == {}
     assert not repository.db.committed
 
 

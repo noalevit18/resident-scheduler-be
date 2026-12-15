@@ -1,6 +1,9 @@
-from sqlalchemy.orm import Session, joinedload
-from app.models.models import Unit, Division, UnitMode
 from uuid import UUID
+
+from sqlalchemy.orm import Session, joinedload
+
+from app.models.models import Division, Unit, UnitMode, UnitSchedulePermission
+
 
 class UnitRepository:
     def __init__(self, db: Session):
@@ -28,3 +31,46 @@ class UnitRepository:
             .all()
         )
         return [row.id for row in rows]
+
+    def get_active_regular_unit_ids(self, division_id: UUID) -> set[UUID]:
+        """The division's active units that aren't nurtured, of every mode."""
+        rows = (
+            self.db.query(Unit.id)
+            .filter(Unit.division_id == division_id, Unit.active.is_(True), Unit.is_nurtured.is_(False))
+            .all()
+        )
+        return {row.id for row in rows}
+
+    def get_private_schedule_units(self, division_id: UUID) -> dict[UUID, set[UUID]]:
+        """The division's regular (not nurtured) units in privacy mode -> the units permitted to view their daily
+        schedule."""
+        rows = (
+            self.db.query(Unit.id, UnitSchedulePermission.permitted_unit_id)
+            .outerjoin(UnitSchedulePermission, UnitSchedulePermission.unit_id == Unit.id)
+            .filter(Unit.division_id == division_id, Unit.is_schedule_private.is_(True), Unit.is_nurtured.is_(False))
+            .all()
+        )
+        permitted_by_unit: dict[UUID, set[UUID]] = {}
+        for row in rows:
+            permitted = permitted_by_unit.setdefault(row.id, set())
+            if row.permitted_unit_id is not None:
+                permitted.add(row.permitted_unit_id)
+        return permitted_by_unit
+
+    def get_permitted_unit_ids(self, unit_id: UUID) -> list[UUID]:
+        """The active regular units permitted to view the unit's daily schedule, by name (the nurtured ones always may)."""
+        rows = (
+            self.db.query(Unit.id)
+            .join(UnitSchedulePermission, UnitSchedulePermission.permitted_unit_id == Unit.id)
+            .filter(UnitSchedulePermission.unit_id == unit_id, Unit.active.is_(True), Unit.is_nurtured.is_(False))
+            .order_by(Unit.name)
+            .all()
+        )
+        return [row.id for row in rows]
+
+    def replace_permitted_units(self, unit_id: UUID, permitted_unit_ids: set[UUID]) -> None:
+        """Doesn't commit: saved together with the unit's other settings."""
+        self.db.query(UnitSchedulePermission).filter(UnitSchedulePermission.unit_id == unit_id).delete()
+        self.db.add_all(
+            UnitSchedulePermission(unit_id=unit_id, permitted_unit_id=permitted_id) for permitted_id in permitted_unit_ids
+        )

@@ -56,7 +56,7 @@ class OnCallShiftService:
         )
 
     def _to_monthly_response(self, rows: list[OnCallShift], status_row) -> MonthlyOnCallShiftsResponse:
-        """`status_row` is the month's latest version."""
+        """`status_row` is the month's latest version, or the latest published one when only that is asked for."""
         return MonthlyOnCallShiftsResponse(
             shifts=[self._to_response(r) for r in rows],
             version=status_row.version if status_row else 0,
@@ -83,6 +83,12 @@ class OnCallShiftService:
         else:
             rows = self.repository.get_by_month(unit_id, month)
         return self._to_monthly_response(rows, status_row)
+
+    def get_published_monthly(self, unit_id: UUID, month: str) -> MonthlyOnCallShiftsResponse:
+        """The unit's latest published roster, even when a newer draft was saved; empty when none is published."""
+        version_row = self.repository.get_latest_published(unit_id, month)
+        rows = self.repository.get_by_version(unit_id, month, version_row.version) if version_row else []
+        return self._to_monthly_response(rows, version_row)
 
     def get_version_history(self, unit_id: UUID, month: str) -> list[OnCallShiftHistoryResponse]:
         return [self._to_history_response(version_row) for version_row in self.repository.get_version_history(unit_id, month)]

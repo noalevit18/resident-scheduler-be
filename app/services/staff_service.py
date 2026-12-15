@@ -1,7 +1,7 @@
 import logging
 
 from app.models.models import ExternalOnCallPhysician, StaffMember, StaffType
-from app.repositories.staff_repository import StaffRepository
+from app.repositories.staff_repository import StaffRepository, is_active_in_month
 from app.services.user_service import UserService
 from app.schemas.schemas import StaffCreate
 from app.context import get_current_user_label
@@ -43,8 +43,32 @@ class StaffService:
         return members + rotational + on_call
 
     def get_residents(self, unit_id: UUID) -> list[StaffMember]:
-        """The unit's own residents: the staff who submit constraints and take on-call shifts."""
+        """The unit's own residents: the staff who take on-call shifts and submit on-call constraints."""
         return [member for member in self.repository.get_all(unit_id) if member.staff_type == StaffType.RESIDENT]
+
+    def get_rotational_residents(self, unit_id: UUID, month: str) -> list[StaffMember]:
+        """In a nurtured unit, the other units' residents rotating into it in `month`, active that month."""
+        return [
+            member for member in self.repository.get_rotational_residents(unit_id, month)
+            if member.staff_type == StaffType.RESIDENT
+            and is_active_in_month(member.active_since, member.archived_since, month)
+        ]
+
+    def get_rotated_out_ids(self, unit_id: UUID, month: str) -> set[UUID]:
+        """The unit's own staff members who work in a nurtured unit in `month`, by their rotation."""
+        return set(self.get_rotated_out_units(unit_id, month))
+
+    def get_rotated_out_units(self, unit_id: UUID, month: str) -> dict[UUID, set[UUID]]:
+        """The staff members of get_rotated_out_ids, with the nurtured units each one works in."""
+        return self.repository.get_rotated_out_units(unit_id, month)
+
+    def is_rotated_out(self, member: StaffMember, month: str) -> bool:
+        """Whether a unit's resident works in a nurtured unit instead of their own in `month`."""
+        return (
+            member.staff_type == StaffType.RESIDENT
+            and is_active_in_month(member.active_since, member.archived_since, month)
+            and member.id in self.get_rotated_out_ids(member.unit_id, month)
+        )
 
     def get_attached_on_call_external_physicians(self, unit_id: UUID, month: str) -> list[ExternalOnCallPhysician]:
         """In a nurtured unit, the other units' external physicians on call in `month` in an on-call station
@@ -75,12 +99,34 @@ class StaffService:
         return member_ids | self.repository.get_attached_on_call_resident_ids(others, unit_id, month)
 
     def is_logged_in_user_a_staff_member(self, unit_id: UUID, current_user: dict):
-        """The logged-in user's resident record in the unit (only residents submit constraints)."""
+        """The logged-in user's resident record in the unit (only residents submit on-call constraints)."""
         user_id = self.user_service.get_logged_in_user_id(current_user)
         staff_member = self.repository.get_resident_by_user_id(user_id, unit_id) if user_id else None
         if not staff_member:
             raise ValueError("Logged-in user has no staff member record in this unit")
         return staff_member
+
+    def find_logged_in_member(self, unit_id: UUID, month: str, current_user: dict) -> Optional[StaffMember]:
+        """The logged-in user's own staff record in the unit, of any staff type: the one covering `month` when they were
+        moved between residents and non-resident staff, else the latest."""
+        user_id = self.user_service.get_logged_in_user_id(current_user)
+        if not user_id:
+            return None
+        return max(
+            self.repository.get_by_user_id(user_id, unit_id),
+            key=lambda member: (
+                is_active_in_month(member.active_since, member.archived_since, month),
+                member.archived_since is None, member.archived_since or "", member.active_since or "",
+            ),
+            default=None,
+        )
+
+    def find_logged_in_rotational_resident(
+        self, unit_id: UUID, month: str, current_user: dict,
+    ) -> Optional[StaffMember]:
+        """The logged-in user's resident record of another unit, when it rotates into nurtured unit `unit_id` in `month`."""
+        user_id = self.user_service.get_logged_in_user_id(current_user)
+        return self.repository.get_rotational_resident_by_user_id(user_id, unit_id, month) if user_id else None
 
     def create_member(self, staff_data: StaffCreate):
         staff_member = self.repository.create(staff_data)

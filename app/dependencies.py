@@ -51,7 +51,9 @@ from app.services.station_service import StationService
 from app.services.unit_service import UnitService
 from app.services.division_service import DivisionService
 from app.services.schedule_service import ScheduleService
+from app.services.schedule_privacy_service import SchedulePrivacyService
 from app.services.user_service import UserService
+from app.services.user_access_service import UserAccessService
 from app.services.metadata_service import MetadataService
 from app.services.staff_settings_service import StaffCertificationService, StaffRotationService, StaffSettingsService
 from app.services.special_date_service import SpecialDateService
@@ -103,6 +105,13 @@ def get_authorization_service(
     unit_service: UnitService = Depends(get_unit_service),
     division_service: DivisionService = Depends(get_division_service),
 ): return AuthorizationService(user_service, unit_service, division_service)
+def get_user_access_service(
+    authz: AuthorizationService = Depends(get_authorization_service),
+    unit_service: UnitService = Depends(get_unit_service),
+): return UserAccessService(authz, unit_service)
+def get_schedule_privacy_service(
+    unit_service: UnitService = Depends(get_unit_service),
+): return SchedulePrivacyService(unit_service)
 def get_staff_member_submission_metadata_service(
     repo: StaffMemberSubmissionMetadataRepository = Depends(get_staff_member_submission_metadata_repository),
     user_service: UserService = Depends(get_user_service),

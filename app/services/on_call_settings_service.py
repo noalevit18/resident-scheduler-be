@@ -18,8 +18,6 @@ from app.schemas.schemas import (
     OnCallGeneralSettingsWrite,
     OnCallSchedulingScope as OnCallSchedulingScopeSchema,
     OnCallStationGroupWrite,
-    OnCallUnitColorsResponse,
-    OnCallUnitColorsWrite,
     OnCallUnitSettingsResponse,
     OnCallUnitSettingsWrite,
 )
@@ -264,17 +262,6 @@ class OnCallSettingsService:
             station_ids=sorted(data.station_ids),
             priority_station_ids=sorted(priority_ids),
         )
-
-    def update_unit_colors(self, division_id: UUID, data: OnCallUnitColorsWrite) -> OnCallUnitColorsResponse:
-        """Sets the listed units' on-call colors; the division's other units keep theirs."""
-        validate_division_units(self.repository, division_id, data.colors.keys())
-        self.repository.set_unit_on_call_colors(division_id, data.colors)
-        self._commit()
-        logger.info(
-            "Updated on-call unit colors (division_id=%s, colors=%s) by %s",
-            division_id, {str(unit_id): color for unit_id, color in data.colors.items()}, get_current_user_label(),
-        )
-        return OnCallUnitColorsResponse(colors=data.colors)
 
     def _commit(self) -> None:
         try:

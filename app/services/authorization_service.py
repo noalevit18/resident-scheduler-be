@@ -28,7 +28,7 @@ class AuthorizationService:
     - user (regular staff): only their own unit for write-capable/self-serve
       actions (`authorize_unit`) — and, separately, enforced by the calling
       service, not here, only their own submission. For read-only "view the
-      calendar" endpoints (`authorize_unit_view`), any unit within their own
+      calendar" endpoints (`authorize_division_view`), any unit within their own
       division, same as division_admin.
     """
 
@@ -54,6 +54,11 @@ class AuthorizationService:
 
     def is_admin(self, user: UserResponse) -> bool:
         return user.role in ADMIN_ROLES
+
+    def can_edit_unit(self, user: UserResponse, unit_id: UUID) -> bool:
+        """Whether `user` manages a unit already in their view scope: its own unit admin, or a division admin or
+        owner."""
+        return user.role in DIVISION_ADMIN_ROLES or (user.role == UserRole.unit_admin and user.unit_id == unit_id)
 
     def get_account_id_or_raise(self, user: UserResponse) -> UUID:
         account_id = self.user_account_id(user)
@@ -94,7 +99,7 @@ class AuthorizationService:
         """Verifies `user` is allowed to act on `unit_id`, per their role's
         scope. This is the scope for write-capable and self-serve actions —
         a plain `user` is restricted to their own unit here even though
-        `authorize_unit_view` lets them read any unit in their division."""
+        `authorize_division_view` lets them read any unit in their division."""
         if user.role in (UserRole.unit_admin, UserRole.user):
             if unit_id != user.unit_id:
                 raise AuthorizationError("You can only access your own unit")
@@ -110,20 +115,6 @@ class AuthorizationService:
                 raise AuthorizationError("This unit is not in your account")
             return
         raise AuthorizationError("Unrecognized role")
-
-    def authorize_unit_view(self, user: UserResponse, unit_id: UUID) -> None:
-        """Like `authorize_unit`, but for the read-only "view the calendar"
-        endpoints (/history, /submission-metadata) where a
-        plain `user` may see any unit in their own division — not just their
-        own unit — same scope a division_admin already gets. Every other
-        role's scope is unchanged from `authorize_unit`."""
-        if user.role != UserRole.user:
-            self.authorize_unit(user, unit_id)
-            return
-        unit = self.unit_service.get_unit_details(unit_id)
-        target_division_id = unit["division_id"] if unit else None
-        if not target_division_id or target_division_id != self.user_division_id(user):
-            raise AuthorizationError("This unit is not in your division")
 
     def authorize_division_view(self, user: UserResponse, unit_id: UUID) -> None:
         """For read-only endpoints open to every user of the unit's division

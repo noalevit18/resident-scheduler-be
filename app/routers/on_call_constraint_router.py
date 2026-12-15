@@ -54,8 +54,11 @@ def get_on_call_constraints(
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
+    """The month's constraints: the latest, or a specific version's. For admins only: residents read their own requests
+    at GET /submissions."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
     authz.authorize_division_view(user, unit_id)
     return service.get_monthly_constraints(unit_id, month, version_id)
 
@@ -68,9 +71,10 @@ def get_resident_units_on_call_constraints(
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """The latest on-call constraints of every active residents unit of the division, by unit."""
+    """The latest on-call constraints of every active residents unit of the division, by unit. For admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
     authz.authorize_division(user, division_id)
     return {
         unit_id: service.get_monthly_constraints(unit_id, month, None)
@@ -110,10 +114,11 @@ def get_on_call_constraint_history(
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """Saved versions of this unit+month's on-call constraints calendar, newest first."""
+    """Saved versions of this unit+month's on-call constraints calendar, newest first. For the unit's admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit_view(user, unit_id)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
     return service.get_version_history(unit_id, month)
 
 
@@ -298,7 +303,8 @@ def get_on_call_submission_metadata(
 ):
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit_view(user, unit_id)
+    # Open to the whole division: a unit admin may be an external physician of another unit.
+    authz.authorize_division_view(user, unit_id)
     return service.get(unit_id, month, SubmissionScope.ON_CALL)
 
 

@@ -10,11 +10,12 @@ from app.schemas.schemas import (
     StaffSubmissionStatusResponse,
     SubmissionWindowResponse,
     SubmissionWindowUpdate,
+    UserResponse,
 )
 from app.models.models import SubmissionScope
 from app.services.staff_member_submission_service import StaffMemberSubmissionService
 from app.services.staff_member_submission_metadata_service import StaffMemberSubmissionMetadataService, SubmissionWindowError
-from app.services.authorization_service import AuthorizationService
+from app.services.authorization_service import AuthorizationError, AuthorizationService
 from app.dependencies import (
     get_staff_member_submission_metadata_service,
     get_staff_member_submission_service,
@@ -32,6 +33,22 @@ def _validate_month(month: str) -> None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="month must be in YYYY-MM format")
 
 
+def _authorize_submitter(
+    user: UserResponse, unit_id: UUID, month: str, current_user: dict,
+    authz: AuthorizationService, service: StaffMemberSubmissionService,
+) -> bool:
+    """Lets in whoever may act on the unit, and the residents of other units
+    rotating into it in the month. Returns False when the caller is let in only
+    as a rotating resident — their own submission is then all they may access."""
+    try:
+        authz.authorize_unit(user, unit_id)
+        return True
+    except AuthorizationError:
+        if service.is_rotational_resident(unit_id, month, current_user):
+            return False
+        raise
+
+
 # --- Member monthly submissions (self-serve: always the logged-in member) ---
 
 @router.get("", response_model=list[StaffMemberSubmissionResponse])
@@ -47,9 +64,11 @@ def get_member_monthly_submission(
     denied (AuthorizationError, handled globally as a 403)."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit(user, unit_id)
+    in_unit_scope = _authorize_submitter(user, unit_id, month, current_user, authz, service)
     try:
-        return service.get_member_month(unit_id, month, current_user, staff_member_id, authz.is_admin(user))
+        return service.get_member_month(
+            unit_id, month, current_user, staff_member_id, in_unit_scope and authz.is_admin(user),
+        )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
@@ -68,7 +87,7 @@ def update_member_monthly_submission(
     submitted yet."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit(user, unit_id)
+    _authorize_submitter(user, unit_id, month, current_user, authz, service)
     try:
         return service.update_member_month(unit_id, month, data, current_user, empty)
     except SubmissionWindowError as e:
@@ -100,7 +119,8 @@ def get_staff_member_submission_metadata(
 ):
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit_view(user, unit_id)
+    # Open to the whole division: a resident (a unit admin included) submits in the unit they rotate into.
+    authz.authorize_division_view(user, unit_id)
     return service.get(unit_id, month, SubmissionScope.SCHEDULE)
 
 
