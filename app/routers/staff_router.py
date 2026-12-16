@@ -89,7 +89,10 @@ def create_member(
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_unit(user, member_data.unit_id)
     authz.require_admin_role(user)
-    return service.create_member(member_data)
+    try:
+        return service.create_member(member_data)
+    except StaffTypeError as e:
+        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
 
 @router.patch("/{member_id}", response_model=StaffResponse)
 def update_member(
@@ -135,7 +138,7 @@ def move_member(
     authz.authorize_unit(user, unit_id)
     authz.require_admin_role(user)
     try:
-        moved = service.move_member(member_id, unit_id, StaffType(data.staff_type.value), data.month)
+        moved = service.move_member(member_id, unit_id, StaffType(data.staff_type.value), data.month, data.additional_staff_type_id)
         schedule_service.remove_staff_member(member_id, data.month, user.id)
         return moved
     except StaffTypeError as e:

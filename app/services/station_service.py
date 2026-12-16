@@ -6,6 +6,7 @@ from uuid import UUID
 from app.models.models import Station, StationAssigneeType, StationVersion
 from app.repositories.station_repository import StationRepository, version_in_effect
 from app.schemas.schemas import StationCreate, StationResponse, StationUpdate, StationVersionResponse
+from app.services.additional_staff_type_service import AdditionalStaffTypeService
 from app.services.on_call_station_service import OnCallStationService
 from app.services.unit_service import UnitService
 from app.context import get_current_user_label
@@ -21,7 +22,7 @@ VERSIONED_STATION_FIELDS = (
     "is_default", "is_secondary", "secondary_to", "certification_id", "optional", "min_staff_members", "min_staff_on_sabbatical",
     "min_staff_on_half_day", "active_days", "recurrence_type",
     "recurrence_interval", "recurrence_base_date", "enable_stand_by", "active_on_sabbatical", "active_on_half_day",
-    "prefer_day_before_on_call", "assignee_type", "include_in_generation",
+    "prefer_day_before_on_call", "assignee_type", "additional_staff_type_id", "include_in_generation",
 )
 # The versioned fields deciding which days a station is active; a change to
 # any of them can't take effect in a past month.
@@ -44,7 +45,11 @@ def versioned_config(source: Station | StationVersion) -> dict:
 
 
 class StationService:
-    def __init__(self, repository: StationRepository, on_call_station_service: OnCallStationService, unit_service: UnitService):
+    def __init__(
+        self, repository: StationRepository, on_call_station_service: OnCallStationService, unit_service: UnitService,
+        additional_type_service: AdditionalStaffTypeService,
+    ):
+        self.additional_type_service = additional_type_service
         self.repository = repository
         self.on_call_station_service = on_call_station_service
         self.unit_service = unit_service
@@ -121,6 +126,19 @@ class StationService:
             raise StationValidationError(
                 "station_resident_only_rules", f"Only a residents' station can have: {', '.join(resident_rules)}",
             )
+
+    def _validate_additional_staff_type(self, unit_id: UUID, config: dict, current_type_id: Optional[int] = None) -> None:
+        """One of the unit's own staff types goes only with the type ADDITIONAL, and must be the unit's. The one the
+        station already has (`current_type_id`) may stay, even if it was deleted since."""
+        type_id = config.get("additional_staff_type_id")
+        if type_id is None:
+            return
+        if config["assignee_type"] != StationAssigneeType.ADDITIONAL:
+            raise StationValidationError(
+                "additional_staff_type_not_allowed", "Only an additional staff station can have one of the unit's own staff types",
+            )
+        if type_id != current_type_id and not self.additional_type_service.exists(type_id, unit_id):
+            raise StationValidationError("additional_staff_type_not_found", "The staff type doesn't exist in this unit")
 
     def _validate_secondary_to(
         self, unit_id: UUID, station_id: Optional[int], is_secondary: bool, secondary_to: list[int],
@@ -210,6 +228,7 @@ class StationService:
         self._validate_on_call_station_ids(data.unit_id, data.on_call_station_ids)
         self._validate_prefer_day_before_on_call(data.prefer_day_before_on_call, data.on_call_station_ids)
         self._validate_assignee_type(data.model_dump(), data.on_call_station_ids)
+        self._validate_additional_staff_type(data.unit_id, data.model_dump())
         if not data.is_secondary:
             data = data.model_copy(update={"secondary_to": []})
         self._validate_secondary_to(data.unit_id, None, data.is_secondary, data.secondary_to)
@@ -236,6 +255,12 @@ class StationService:
         base = version_in_effect(versions, data.effective_from or date.today()) or (versions[0] if versions else None)
         base_config = versioned_config(base) if base else versioned_config(station)
         changed = {k: v for k, v in sent.items() if k in VERSIONED_STATION_FIELDS and base_config.get(k) != v}
+        # The unit's own type only means something on an additional staff station.
+        if (
+            changed.get("assignee_type", StationAssigneeType.ADDITIONAL) != StationAssigneeType.ADDITIONAL
+            and "additional_staff_type_id" not in sent and base_config.get("additional_staff_type_id") is not None
+        ):
+            changed["additional_staff_type_id"] = None
         # secondary_to only means something on a secondary station.
         base_secondary_to = base_config.get("secondary_to") or []
         is_secondary = changed.get("is_secondary", base_config.get("is_secondary"))
@@ -258,6 +283,7 @@ class StationService:
         self._validate_on_call_station_ids(unit_id, data.on_call_station_ids)
         self._validate_prefer_day_before_on_call(changed.get("prefer_day_before_on_call", base_config["prefer_day_before_on_call"]), on_call_ids)
         self._validate_assignee_type({**base_config, **changed}, on_call_ids)
+        self._validate_additional_staff_type(unit_id, {**base_config, **changed}, base_config.get("additional_staff_type_id"))
 
         self.repository.apply_fields(station, {k: v for k, v in sent.items() if k in GLOBAL_STATION_FIELDS})
         if changed and data.effective_from is not None:  # always set when changed: checked above

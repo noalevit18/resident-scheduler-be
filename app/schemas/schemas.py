@@ -282,6 +282,28 @@ class StaffCertificationResponse(StaffCertification):
     created_at: datetime
 
 
+# ==========================================
+# ADDITIONAL STAFF TYPE SCHEMAS (Unit level)
+# ==========================================
+
+class AdditionalStaffTypeUpdate(SnakeCaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+
+
+class AdditionalStaffTypeCreate(AdditionalStaffTypeUpdate):
+    unit_id: UUID
+
+
+class AdditionalStaffTypeResponse(SnakeCaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    unit_id: UUID
+    name: str
+    # Deleted types are listed too: past months still show their names.
+    is_deleted: bool
+
+
 class StaffSettingsResponse(SnakeCaseModel):
     certifications: list[StaffCertificationResponse]
     rotations: list[StaffRotationResponse]
@@ -301,6 +323,8 @@ MonthOnCallCertifications = Dict[str, OnCallCertifications]
 class Staff(SnakeCaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     staff_type: StaffType = StaffType.RESIDENT
+    # One of the unit's own types; only with the type "additional".
+    additional_staff_type_id: Optional[int] = None
     user_id: Optional[UUID] = None
     active_since: Optional[str] = None
     archived_since: Optional[str] = None
@@ -318,6 +342,7 @@ class StaffUpdate(SnakeCaseModel):
     """`staff_type` can't turn a resident into another type or back (see StaffMove)."""
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     staff_type: Optional[StaffType] = None
+    additional_staff_type_id: Optional[int] = None
     user_id: Optional[UUID] = None
     active_since: Optional[str] = None
     archived_since: Optional[str] = None
@@ -336,6 +361,7 @@ class PreferredOnCallStationsUpdate(SnakeCaseModel):
 class StaffMove(SnakeCaseModel):
     """Moves a resident to non-resident staff, or back, from `month` on."""
     staff_type: StaffType
+    additional_staff_type_id: Optional[int] = None
     month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
@@ -686,6 +712,8 @@ class Station(SnakeCaseModel):
     active_on_half_day: bool = False
     prefer_day_before_on_call: bool = False
     assignee_type: StationAssigneeType = StationAssigneeType.RESIDENT
+    # One of the unit's own staff types; only with the type "additional".
+    additional_staff_type_id: Optional[int] = None
 
 
 class StationCreate(Station):
@@ -733,6 +761,7 @@ class StationUpdate(SnakeCaseModel):
     active_on_half_day: Optional[bool] = None
     prefer_day_before_on_call: Optional[bool] = None
     assignee_type: Optional[StationAssigneeType] = None
+    additional_staff_type_id: Optional[int] = None
     on_call_station_ids: Optional[List[int]] = None
     effective_from: Optional[date] = None
 

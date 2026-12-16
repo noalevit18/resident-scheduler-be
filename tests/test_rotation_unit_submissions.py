@@ -91,7 +91,7 @@ def _service() -> tuple[StaffMemberSubmissionService, FakeSubmissionRepository]:
     service = StaffMemberSubmissionService(
         repository,  # type: ignore[arg-type]
         SimpleNamespace(get_friday_mode=lambda *args: None),  # type: ignore[arg-type]
-        StaffService(FakeStaffRepository(), users),  # type: ignore[arg-type]
+        StaffService(FakeStaffRepository(), users, SimpleNamespace()),  # type: ignore[arg-type]
         SimpleNamespace(),  # type: ignore[arg-type]
         SimpleNamespace(get_existing_ids_for_unit=lambda *args: set()),  # type: ignore[arg-type]
     )
