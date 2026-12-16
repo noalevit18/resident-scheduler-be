@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Iterable, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -232,6 +232,26 @@ class StaffRepository:
             self.db.commit()
             return obj
         return None
+
+    def get_by_ids(self, member_ids: Iterable[UUID]) -> list[StaffMember]:
+        return self.db.query(StaffMember).filter(StaffMember.id.in_(list(member_ids))).all()
+
+    def set_preferred_on_call_stations(self, month: str, station_ids_by_member: dict[UUID, list[int]]) -> None:
+        """Sets the month's list of each member, their other months kept, all at once. The rows are locked and reread,
+        so a change to another month saved meanwhile isn't lost."""
+        members = (
+            self.db.query(StaffMember)
+            .filter(StaffMember.id.in_(list(station_ids_by_member)))
+            .order_by(StaffMember.id)
+            .populate_existing()
+            .with_for_update()
+            .all()
+        )
+        for member in members:
+            member.month_preferred_on_call_stations = {
+                **(member.month_preferred_on_call_stations or {}), month: station_ids_by_member[member.id],
+            }
+        self.db.commit()
 
     def move(self, member: StaffMember, staff_type: StaffType, month: str) -> StaffMember:
         """Archives `member` from `month` and adds them anew, as `staff_type`, from that month."""

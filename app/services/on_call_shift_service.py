@@ -24,10 +24,6 @@ class OnCallStationDivisionMismatchError(Exception):
         super().__init__(message)
 
 
-class OnCallStationNotOpenToExternalError(OnCallStationDivisionMismatchError):
-    """An external physician was assigned to a station not open to external physicians (400)."""
-
-
 class OnCallShiftService:
     """A unit's on-call roster. `station_assignments` is keyed by the on-call
     resident's id — a staff member's or one of the unit's external on-call
@@ -114,8 +110,7 @@ class OnCallShiftService:
         return self._to_history_response(rows[0])
 
     def validate_shifts(self, unit_id: UUID, division_id: UUID, month: str, entries: list[OnCallShiftEntry]) -> None:
-        """Rejects entries outside the month, unknown residents, or stations that aren't the division's (or open to
-        the external physicians assigned to them)."""
+        """Rejects entries outside the month, unknown residents, or stations that aren't the division's."""
         for entry in entries:
             if entry.date.strftime("%Y-%m") != month:
                 raise ValueError(f"Entry date {entry.date} is not in month {month}")
@@ -133,16 +128,6 @@ class OnCallShiftService:
         if set(station_ids) - set(existing_stations.keys()):
             raise OnCallStationDivisionMismatchError(
                 "on_call_station_wrong_division", "One or more stations are not in this division",
-            )
-        if any(
-            not existing_stations[station_id].open_to_external
-            for e in entries
-            for sid, station_id in e.station_assignments.items()
-            if sid in external_ids
-        ):
-            raise OnCallStationNotOpenToExternalError(
-                "on_call_station_not_open_to_external",
-                "External physicians can only be assigned to stations open to external physicians",
             )
 
     def write_shifts(

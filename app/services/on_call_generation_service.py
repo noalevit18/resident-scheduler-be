@@ -331,6 +331,7 @@ class OnCallGenerationService:
                     eligible_station_ids=frozenset(resident.eligible_station_ids),
                     preferences=dict(resident.preferences),
                     previous_weekend_shifts=previous_weekend_shifts[resident.id],
+                    preferred_station_ids=frozenset(resident.preferred_station_ids),
                 )
                 for resident in self._residents_only(data.residents)
             ],

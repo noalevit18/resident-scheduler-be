@@ -11,7 +11,7 @@ from app.schemas.schemas import MonthlyOnCallShiftsUpdate, OnCallShiftEntry
 from app.services.authorization_service import AuthorizationError
 from app.services.external_on_call_physician_service import ExternalOnCallPhysicianService, is_active_in_month
 from app.services.on_call_constraint_service import OnCallConstraintService
-from app.services.on_call_shift_service import OnCallShiftService, OnCallStationNotOpenToExternalError
+from app.services.on_call_shift_service import OnCallShiftService
 from app.services.on_call_submission_service import OnCallSubmissionService
 from tests.fake_on_call_versions import FakeVersionRepository
 
@@ -223,10 +223,10 @@ def test_constraints_carry_their_entitys_latest_version() -> None:
 
 
 def _shift_service(
-    staff_ids: set[UUID], external_ids: set[UUID], open_to_external: bool, saved: dict | None = None,
+    staff_ids: set[UUID], external_ids: set[UUID], saved: dict | None = None,
     versions: FakeVersionRepository | None = None,
 ) -> OnCallShiftService:
-    station = SimpleNamespace(open_to_external=open_to_external)
+    station = SimpleNamespace()
     saved = saved if saved is not None else {}
     repo = SimpleNamespace(
         save_entries_snapshot=lambda *args, **kwargs: saved.update(kwargs) or [],
@@ -244,7 +244,7 @@ def _shift_service(
 def test_shifts_are_saved_under_a_shared_version() -> None:
     staff_id, versions = uuid4(), FakeVersionRepository()
     saved: dict[str, Any] = {}
-    _shift_service({staff_id}, set(), open_to_external=False, saved=saved, versions=versions).update_monthly_shifts(
+    _shift_service({staff_id}, set(), saved=saved, versions=versions).update_monthly_shifts(
         UNIT, versions.division_id, MONTH, _shifts(staff_id), None,
     )
     assert saved["version"] == 1
@@ -255,25 +255,9 @@ def _shifts(member_id: UUID) -> MonthlyOnCallShiftsUpdate:
     return MonthlyOnCallShiftsUpdate(entries=[OnCallShiftEntry(date=date(2026, 12, 3), station_assignments={member_id: 7})])
 
 
-def test_shifts_accept_external_physicians_on_stations_open_to_them() -> None:
+def test_shifts_accept_external_physicians_at_any_station_and_reject_unknown_ids() -> None:
     external_id = uuid4()
-    response = _shift_service(set(), {external_id}, open_to_external=True).update_monthly_shifts(
-        UNIT, uuid4(), MONTH, _shifts(external_id), None,
-    )
+    response = _shift_service(set(), {external_id}).update_monthly_shifts(UNIT, uuid4(), MONTH, _shifts(external_id), None)
     assert response.version == 0
-
-
-def test_shifts_reject_external_physicians_on_closed_stations_and_unknown_ids() -> None:
-    external_id = uuid4()
-    with pytest.raises(OnCallStationNotOpenToExternalError):
-        _shift_service(set(), {external_id}, open_to_external=False).update_monthly_shifts(
-            UNIT, uuid4(), MONTH, _shifts(external_id), None,
-        )
     with pytest.raises(ValueError):
-        _shift_service(set(), set(), open_to_external=True).update_monthly_shifts(
-            UNIT, uuid4(), MONTH, _shifts(uuid4()), None,
-        )
-    staff_id = uuid4()
-    _shift_service({staff_id}, set(), open_to_external=False).update_monthly_shifts(
-        UNIT, uuid4(), MONTH, _shifts(staff_id), None,
-    )
+        _shift_service(set(), set()).update_monthly_shifts(UNIT, uuid4(), MONTH, _shifts(uuid4()), None)
