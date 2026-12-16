@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Optional
 from uuid import UUID, uuid4
@@ -634,3 +634,42 @@ def test_phases_out_of_time_are_reported_as_skipped(monkeypatch: pytest.MonkeyPa
     assert run(team, slots).skipped_phases == []
     monkeypatch.setattr(OnCallModel, "run", out_of_time_on_totals)
     assert run(team, slots).skipped_phases == [Phase.TOTALS]
+
+
+# --- Preferred stations ---
+
+BOTH_STATIONS = frozenset({STATION, OTHER_STATION})
+
+
+def test_residents_get_the_stations_preferred_for_them() -> None:
+    prefers = replace(resident(stations=BOTH_STATIONS), preferred_station_ids=frozenset({OTHER_STATION}))
+    anyone = resident(stations=BOTH_STATIONS)
+    days = DEC[:12:3]
+    result = run([prefers, anyone], [slot(day, station) for day in days for station in BOTH_STATIONS], days=DEC[:12])
+    assert result.unfilled_slots == []
+    assert station_counts(result, [prefers, anyone], OTHER_STATION) == [4, 0]
+
+
+def test_a_preferred_station_never_costs_a_filled_slot_a_want_or_an_even_share() -> None:
+    prefers = replace(
+        resident(stations=BOTH_STATIONS, preferences={DEC[0]: 2}), preferred_station_ids=frozenset({OTHER_STATION}),
+    )
+    other = resident(stations=BOTH_STATIONS)
+    # Dec 1, wanted, has only the station that isn't preferred, and the other day goes to whoever has no shift yet.
+    result = run([prefers, other], [slot(DEC[0]), slot(DEC[3], OTHER_STATION)], days=DEC[:5])
+    assert result.unfilled_slots == []
+    assert days_of(result, prefers.id) == [DEC[0]]
+    assert days_of(result, other.id) == [DEC[3]]
+
+
+def test_without_preferred_stations_their_phase_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    phases: list[Phase] = []
+    original = OnCallModel.run
+
+    def spy(self, phase, *args):
+        phases.append(phase)
+        return original(self, phase, *args)
+
+    monkeypatch.setattr(OnCallModel, "run", spy)
+    run([resident(), resident()], [slot(DEC[0])], days=DEC[:3])
+    assert Phase.PREFERRED_STATIONS not in phases

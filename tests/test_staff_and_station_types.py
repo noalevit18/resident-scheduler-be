@@ -351,3 +351,18 @@ def test_removing_a_staff_member_retries_when_the_month_is_saved_meanwhile() -> 
     service._save_synced_month = save  # type: ignore[method-assign,assignment]
     assert service.remove_staff_member(leaving, "2026-12", None) == [(UNIT, "2026-12")]
     assert attempts == [3, 4]
+
+
+def test_preferred_on_call_stations_are_kept_by_month() -> None:
+    created = StaffCreate.model_validate(
+        {"name": "Dana", "unitId": str(UNIT), "monthPreferredOnCallStations": {"2026-12": [7, 8]}}
+    )
+    assert created.month_preferred_on_call_stations == {"2026-12": [7, 8]}
+    response = StaffResponse.model_validate(member(month_preferred_on_call_stations={"2026-12": [7]}))
+    assert response.month_preferred_on_call_stations == {"2026-12": [7]}
+
+
+def test_additional_staff_can_be_connected_to_a_user() -> None:
+    user_id = uuid4()
+    created = StaffCreate.model_validate({"name": "Dana", "unitId": str(UNIT), "staffType": "additional", "userId": str(user_id)})
+    assert (created.staff_type, created.user_id) == (StaffType.ADDITIONAL, user_id)

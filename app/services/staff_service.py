@@ -153,6 +153,22 @@ class StaffService:
         )
         return staff_member
 
+    def get_members_units(self, member_ids: set[UUID]) -> set[UUID]:
+        """The units of these staff members; raises when one of them doesn't exist."""
+        members = self.repository.get_by_ids(member_ids)
+        if {member.id for member in members} != member_ids:
+            raise ValueError("Staff member not found")
+        return {member.unit_id for member in members}
+
+    def set_preferred_on_call_stations(self, month: str, station_ids_by_member: dict[UUID, list[int]]) -> None:
+        self.repository.set_preferred_on_call_stations(
+            month, {member_id: sorted(set(station_ids)) for member_id, station_ids in station_ids_by_member.items()},
+        )
+        logger.info(
+            "Set the preferred on-call stations of %d staff members (month=%s) by %s",
+            len(station_ids_by_member), month, get_current_user_label(),
+        )
+
     def _check_restorable(self, member: StaffMember, archived_since: Optional[str]) -> None:
         """Refuses to bring an archived member back (or archive them later) into months another record of the same
         person covers: moving someone archives one record and adds another, so restoring the first duplicates them."""

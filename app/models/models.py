@@ -218,8 +218,11 @@ class StaffMember(Base):
     month_rotation: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     month_certifications: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     # {"YYYY-MM": {"<on_call_station_id>": rank}} — on-call stations the member is
-    # certified for that month, each with the member's rank there (1..5, 5 = strongest).
+    # certified for that month, each with a rank (1..5) that's no longer used.
     month_on_call_certifications: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
+    # {"YYYY-MM": [on_call_station_id, ...]} — the stations preferred for the member; like the
+    # certifications, a month without an entry carries on the last one before it ([]: none).
+    month_preferred_on_call_stations: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     active_since: Mapped[Optional[str]] = mapped_column(Text)
     archived_since: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -307,6 +310,9 @@ class ExternalOnCallPhysician(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     activation_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # {"<on_call_station_id>": rank} — as in StaffMember.month_on_call_certifications, but the same every month.
+    # Only the stations open to external physicians count.
+    on_call_certifications: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
@@ -338,6 +344,7 @@ class OnCallStation(Base):
     # {"bg", "text", "border", "is_custom"} — same shape as ConstraintType.color.
     color: Mapped[Optional[dict]] = mapped_column(JSONB)
     number_of_residents: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    # No longer used: every certified resident, and external physician, can take the station. Kept for older clients.
     requires_independent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     open_to_external: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     distribution_mode: Mapped[OnCallDistributionMode] = mapped_column(

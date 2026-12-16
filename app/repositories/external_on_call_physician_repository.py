@@ -53,7 +53,7 @@ class ExternalOnCallPhysicianRepository:
     ) -> ExternalOnCallPhysician:
         obj = ExternalOnCallPhysician(
             unit_id=unit_id, name=data.name, user_id=data.user_id, created_by=created_by,
-            activation_date=data.activation_date,
+            activation_date=data.activation_date, on_call_certifications=data.on_call_certifications,
         )
         self.db.add(obj)
         self._commit()

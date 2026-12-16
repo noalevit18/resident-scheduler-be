@@ -291,10 +291,11 @@ class StaffSettingsResponse(SnakeCaseModel):
 # ==========================================
 
 
-# Rank of a staff member in one on-call station: 1..5, 5 = strongest.
+# Rank of a staff member in one on-call station: 1..5. No longer used: any rank means certified.
 OnCallStationRank = Annotated[int, Field(ge=1, le=5)]
 # {"YYYY-MM": {on_call_station_id: rank}} — JSON keys arrive as strings and are coerced to int.
-MonthOnCallCertifications = Dict[str, Dict[int, OnCallStationRank]]
+OnCallCertifications = Dict[int, OnCallStationRank]
+MonthOnCallCertifications = Dict[str, OnCallCertifications]
 
 
 class Staff(SnakeCaseModel):
@@ -306,6 +307,7 @@ class Staff(SnakeCaseModel):
     month_rotation: Optional[Dict[str, List[int]]] = {}
     month_certifications: Optional[Dict[str, List[int]]] = {}
     month_on_call_certifications: Optional[MonthOnCallCertifications] = {}
+    month_preferred_on_call_stations: Optional[Dict[str, List[int]]] = {}
 
 
 class StaffCreate(Staff):
@@ -322,6 +324,13 @@ class StaffUpdate(SnakeCaseModel):
     month_rotation: Optional[Dict[str, List[int]]] = None
     month_certifications: Optional[Dict[str, List[int]]] = None
     month_on_call_certifications: Optional[MonthOnCallCertifications] = None
+    month_preferred_on_call_stations: Optional[Dict[str, List[int]]] = None
+
+
+class PreferredOnCallStationsUpdate(SnakeCaseModel):
+    """One month's preferred on-call stations of several staff members: each one's whole list, by staff member id."""
+    month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    station_ids_by_member: Dict[UUID, List[int]] = Field(..., min_length=1)
 
 
 class StaffMove(SnakeCaseModel):
@@ -384,6 +393,7 @@ class ExternalOnCallPhysicianCreate(SnakeCaseModel):
     name: str = Field(..., min_length=1, max_length=EXTERNAL_PHYSICIAN_NAME_MAX_LENGTH)
     user_id: Optional[UUID] = None
     activation_date: date
+    on_call_certifications: OnCallCertifications = Field(default_factory=dict)
 
     @field_validator("name", mode="before")
     @classmethod
@@ -393,11 +403,12 @@ class ExternalOnCallPhysicianCreate(SnakeCaseModel):
 
 class ExternalOnCallPhysicianUpdate(SnakeCaseModel):
     """Omitted fields keep their value. user_id may be null (disconnects the
-    user); name, activation_date and archived cannot. archived: true archives,
+    user); name, activation_date, on_call_certifications and archived cannot. archived: true archives,
     false unarchives."""
     name: Optional[str] = Field(None, min_length=1, max_length=EXTERNAL_PHYSICIAN_NAME_MAX_LENGTH)
     user_id: Optional[UUID] = None
     activation_date: Optional[date] = None
+    on_call_certifications: Optional[OnCallCertifications] = None
     archived: Optional[bool] = None
 
     @field_validator("name", mode="before")
@@ -407,7 +418,7 @@ class ExternalOnCallPhysicianUpdate(SnakeCaseModel):
             raise ValueError("name cannot be null")
         return _strip_str(value)
 
-    @field_validator("activation_date", "archived", mode="before")
+    @field_validator("activation_date", "on_call_certifications", "archived", mode="before")
     @classmethod
     def _not_null(cls, value: Any, info: ValidationInfo) -> Any:
         if value is None:
@@ -423,6 +434,7 @@ class ExternalOnCallPhysicianResponse(SnakeCaseModel):
     name: str
     user_id: Optional[UUID] = None
     activation_date: date
+    on_call_certifications: OnCallCertifications
     created_at: datetime
     created_by: Optional[UUID] = None
     archived_at: Optional[datetime] = None
@@ -1494,13 +1506,15 @@ ON_CALL_PREFERENCE_VALUES = {-2, -1, 1, 2}
 class OnCallGenerationResident(SnakeCaseModel):
     """A resident (or external on-call physician) of the division as the page has them. `is_generated`: new shifts
     may be given to them (their unit is being generated); otherwise only their current shifts count.
-    `eligible_station_ids`: the stations they may take — certified, independent where required, and covered by their
-    unit. `preferences`: their on-call scale by date (2 = want, 1 = prefer, -1 = prefer not, -2 = can't; "can" omitted)."""
+    `eligible_station_ids`: the stations they may take — certified and covered by their
+    unit. `preferred_station_ids`: of those, the ones they're best given this month. `preferences`: their on-call scale
+    by date (2 = want, 1 = prefer, -1 = prefer not, -2 = can't; "can" omitted)."""
     id: UUID
     unit_id: UUID
     is_external: bool = False
     is_generated: bool = True
     eligible_station_ids: List[int] = Field(default_factory=list)
+    preferred_station_ids: List[int] = Field(default_factory=list)
     preferences: Dict[date, int] = Field(default_factory=dict)
 
     @field_validator("preferences")
@@ -1568,7 +1582,7 @@ class OnCallUnhonoredWant(OnCallResidentDay):
 
 class OnCallIdleResident(SnakeCaseModel):
     """A generated unit's resident no shift could go to. `reason`: "no_eligible_station" — eligible (certified,
-    independent where required, covered by their unit) for none of the stations their unit populates; "no_open_day" —
+    covered by their unit) for none of the stations their unit populates; "no_open_day" —
     eligible, but "can't" (or next to a current shift) on every one of those days."""
     resident_id: UUID
     unit_id: UUID

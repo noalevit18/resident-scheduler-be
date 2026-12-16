@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from uuid import UUID
-from app.schemas.schemas import StaffCreate, StaffMove, StaffUpdate, StaffResponse
+from app.schemas.schemas import PreferredOnCallStationsUpdate, StaffCreate, StaffMove, StaffUpdate, StaffResponse
 from app.models.models import StaffType
 from app.services.schedule_service import ScheduleService
 from app.services.staff_service import StaffService, StaffTypeError
@@ -45,6 +45,24 @@ def get_resident_units_staff_members(
         unit_id: service.get_all_members(unit_id)
         for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
     }
+
+@router.put("/preferredOnCallStations", status_code=status.HTTP_204_NO_CONTENT)
+def set_preferred_on_call_stations(
+    data: PreferredOnCallStationsUpdate,
+    service: StaffService = Depends(get_staff_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+) -> None:
+    """Sets a month's preferred on-call stations of several staff members, of any units the user manages: all or none."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
+    try:
+        unit_ids = service.get_members_units(set(data.station_ids_by_member))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    for unit_id in unit_ids:
+        authz.authorize_unit(user, unit_id)
+    service.set_preferred_on_call_stations(data.month, data.station_ids_by_member)
 
 @router.get("/{member_id}", response_model=StaffResponse)
 def get_member(
