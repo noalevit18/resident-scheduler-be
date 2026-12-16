@@ -40,7 +40,7 @@ def member(unit_id: UUID, **overrides: Any) -> StaffMember:
 
 def client_as(role: UserRole, *members: StaffMember) -> tuple[TestClient, FakeStaffRepository]:
     repository = FakeStaffRepository(list(members))
-    service = StaffService(repository, SimpleNamespace())  # type: ignore[arg-type]
+    service = StaffService(repository, SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
     authz = make_authz(make_user(role, unit_id=UNIT), SimpleNamespace(get_unit_details=UNITS.get))
     return make_client(staff_router.router, {get_staff_service: service}, authz), repository
 

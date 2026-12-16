@@ -92,7 +92,7 @@ class FakeStaffRepository:
 
 
 def _staff_service() -> StaffService:
-    return StaffService(FakeStaffRepository(), SimpleNamespace())  # type: ignore[arg-type]
+    return StaffService(FakeStaffRepository(), SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
 
 
 def test_rotational_residents_join_the_staff_list_only_with_a_month() -> None:

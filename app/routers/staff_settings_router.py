@@ -1,12 +1,16 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from uuid import UUID
 from app.schemas.schemas import (
+    AdditionalStaffTypeCreate, AdditionalStaffTypeResponse, AdditionalStaffTypeUpdate,
     StaffCertificationCreate, StaffCertificationUpdate, StaffCertificationResponse,
     StaffRotationCreate, StaffRotationUpdate, StaffRotationResponse, StaffSettingsResponse,
 )
+from app.services.additional_staff_type_service import AdditionalStaffTypeError, AdditionalStaffTypeService
 from app.services.staff_settings_service import StaffCertificationService, StaffRotationService, StaffSettingsService
 from app.services.authorization_service import AuthorizationService
 from app.dependencies import (
+    get_additional_staff_type_service,
     get_certification_service, get_staff_rotation_service, get_staff_settings_service, get_authorization_service,
 )
 from app.context import bind_current_user
@@ -92,6 +96,80 @@ def delete_certification(
     try:
         service.delete_certification(certification_id, unit_id)
         return {"message": "Certification deleted successfully"}
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+# ==========================================
+# ADDITIONAL STAFF TYPES (unit-scoped)
+# ==========================================
+
+@router.get("/additionalTypes", response_model=list[AdditionalStaffTypeResponse])
+def get_additional_staff_types(
+    unit_id: UUID,
+    service: AdditionalStaffTypeService = Depends(get_additional_staff_type_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The kinds of non-resident staff the unit defined for itself, deleted ones included."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_division_view(user, unit_id)
+    return service.get_all(unit_id)
+
+
+@router.post("/additionalTypes", response_model=AdditionalStaffTypeResponse)
+def create_additional_staff_type(
+    data: AdditionalStaffTypeCreate,
+    service: AdditionalStaffTypeService = Depends(get_additional_staff_type_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_unit(user, data.unit_id)
+    authz.require_admin_role(user)
+    try:
+        return service.create(data.unit_id, data.name)
+    except AdditionalStaffTypeError as e:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"error": e.code, "message": e.message})
+
+
+@router.patch("/additionalTypes/{type_id}", response_model=AdditionalStaffTypeResponse)
+def rename_additional_staff_type(
+    type_id: int,
+    unit_id: UUID,
+    data: AdditionalStaffTypeUpdate,
+    service: AdditionalStaffTypeService = Depends(get_additional_staff_type_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
+    try:
+        return service.rename(type_id, unit_id, data.name)
+    except AdditionalStaffTypeError as e:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"error": e.code, "message": e.message})
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.delete("/additionalTypes/{type_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+def delete_additional_staff_type(
+    type_id: int,
+    unit_id: UUID,
+    service: AdditionalStaffTypeService = Depends(get_additional_staff_type_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """Refused while a station or an active staff member has the type."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
+    try:
+        service.delete(type_id, unit_id)
+        return None
+    except AdditionalStaffTypeError as e:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"error": e.code, "message": e.message})
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 

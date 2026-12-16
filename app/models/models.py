@@ -206,6 +206,23 @@ class StaffCertification(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class AdditionalStaffType(Base):
+    """A kind of non-resident staff a unit defined for itself (e.g. "Nurse"), beside the built-in ones. Its staff
+    members and stations have the type ADDITIONAL and point here. Soft-deleted, so past months keep its name."""
+    __tablename__ = "additional_staff_types"
+    __table_args__ = (
+        Index(
+            "ux_additional_staff_types_unit_id_name_active", "unit_id", text("lower(name)"), unique=True,
+            postgresql_where=text("NOT is_deleted"), sqlite_where=text("NOT is_deleted"),
+        ),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    unit_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class StaffMember(Base):
     __tablename__ = "staff_members"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
@@ -214,6 +231,10 @@ class StaffMember(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     staff_type: Mapped[StaffType] = mapped_column(
         SQLEnum(StaffType, name="staff_type"), default=StaffType.RESIDENT, server_default="RESIDENT", nullable=False,
+    )
+    # One of the unit's own types; only with staff_type ADDITIONAL.
+    additional_staff_type_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("additional_staff_types.id", ondelete="SET NULL"),
     )
     month_rotation: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     month_certifications: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
@@ -412,6 +433,10 @@ class Station(Base):
         SQLEnum(StationAssigneeType, name="station_assignee_type"),
         default=StationAssigneeType.RESIDENT, server_default="RESIDENT", nullable=False,
     )
+    # One of the unit's own staff types; only with assignee_type ADDITIONAL.
+    additional_staff_type_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("additional_staff_types.id", ondelete="SET NULL"),
+    )
     # The Firestore `stations` doc id this row was migrated from (NULL for
     # stations created through the API) — lets the migration script upsert.
     firestore_id: Mapped[Optional[str]] = mapped_column(Text)
@@ -457,6 +482,10 @@ class StationVersion(Base):
     assignee_type: Mapped[StationAssigneeType] = mapped_column(
         SQLEnum(StationAssigneeType, name="station_assignee_type", create_type=False),
         default=StationAssigneeType.RESIDENT, server_default="RESIDENT", nullable=False,
+    )
+    # One of the unit's own staff types; only with assignee_type ADDITIONAL.
+    additional_staff_type_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("additional_staff_types.id", ondelete="SET NULL"),
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))

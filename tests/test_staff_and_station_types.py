@@ -34,6 +34,11 @@ def member(staff_type: StaffType = StaffType.RESIDENT, **overrides: Any) -> Staf
 
 # --- Staff ---
 
+NURSE = 7
+# The unit has one type of its own; any other id is deleted or another unit's.
+NURSES_ONLY: Any = SimpleNamespace(exists=lambda type_id, unit_id: type_id == NURSE and unit_id == UNIT)
+
+
 class FakeStaffRepository:
     def __init__(self, members: list[StaffMember]) -> None:
         self.members = {m.id: m for m in members}
@@ -49,13 +54,15 @@ class FakeStaffRepository:
             setattr(self.members[member_id], key, value)
         return self.members[member_id]
 
-    def move(self, source: StaffMember, staff_type: StaffType, month: str) -> StaffMember:
+    def move(
+        self, source: StaffMember, staff_type: StaffType, month: str, additional_staff_type_id: Optional[int] = None,
+    ) -> StaffMember:
         source.archived_since = month
-        return member(staff_type, name=source.name, active_since=month)
+        return member(staff_type, name=source.name, active_since=month, additional_staff_type_id=additional_staff_type_id)
 
 
 def staff_service(*members: StaffMember) -> StaffService:
-    return StaffService(FakeStaffRepository(list(members)), SimpleNamespace())  # type: ignore[arg-type]
+    return StaffService(FakeStaffRepository(list(members)), SimpleNamespace(), NURSES_ONLY)  # type: ignore[arg-type]
 
 
 def test_staff_are_residents_unless_stated_otherwise() -> None:
@@ -197,7 +204,7 @@ def test_move_route() -> None:
 # --- Stations ---
 
 def validate_type(**config: Any) -> None:
-    StationService(None, None, None)._validate_assignee_type(  # type: ignore[arg-type]
+    StationService(None, None, None, NURSES_ONLY)._validate_assignee_type(  # type: ignore[arg-type]
         {field: None for field in VERSIONED_STATION_FIELDS} | config, config.pop("on_call_station_ids", []),
     )
 
@@ -240,7 +247,7 @@ def test_a_station_cant_be_secondary_to_one_without_residents() -> None:
     repository = SimpleNamespace(
         get_by_ids=lambda ids, unit_id, include_deleted: {i: SimpleNamespace(assignee_type=StationAssigneeType.INTERN) for i in ids},
     )
-    service = StationService(repository, None, None)  # type: ignore[arg-type]
+    service = StationService(repository, None, None, NURSES_ONLY)  # type: ignore[arg-type]
     with pytest.raises(StationValidationError) as error:
         service._validate_secondary_to(UNIT, 1, True, [2])
     assert error.value.code == "station_secondary_to_not_residents"

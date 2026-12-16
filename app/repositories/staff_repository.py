@@ -253,11 +253,14 @@ class StaffRepository:
             }
         self.db.commit()
 
-    def move(self, member: StaffMember, staff_type: StaffType, month: str) -> StaffMember:
+    def move(
+        self, member: StaffMember, staff_type: StaffType, month: str, additional_staff_type_id: Optional[int] = None,
+    ) -> StaffMember:
         """Archives `member` from `month` and adds them anew, as `staff_type`, from that month."""
         member.archived_since = month
         moved = StaffMember(
-            unit_id=member.unit_id, user_id=member.user_id, name=member.name, staff_type=staff_type, active_since=month,
+            unit_id=member.unit_id, user_id=member.user_id, name=member.name, staff_type=staff_type,
+            additional_staff_type_id=additional_staff_type_id, active_since=month,
         )
         self.db.add(moved)
         self.db.commit()

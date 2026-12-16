@@ -2,6 +2,7 @@ import logging
 
 from app.models.models import ExternalOnCallPhysician, StaffMember, StaffType
 from app.repositories.staff_repository import StaffRepository, is_active_in_month
+from app.services.additional_staff_type_service import AdditionalStaffTypeService
 from app.services.user_service import UserService
 from app.schemas.schemas import StaffCreate
 from app.context import get_current_user_label
@@ -21,8 +22,11 @@ class StaffTypeError(Exception):
 
 
 class StaffService:
-    def __init__(self, repository: StaffRepository, user_service: UserService):
+    def __init__(
+        self, repository: StaffRepository, user_service: UserService, additional_type_service: AdditionalStaffTypeService,
+    ):
         self.repository = repository
+        self.additional_type_service = additional_type_service
         self.user_service = user_service
 
     def get_all_members(self, unit_id: UUID, month: Optional[str] = None):
@@ -128,7 +132,17 @@ class StaffService:
         user_id = self.user_service.get_logged_in_user_id(current_user)
         return self.repository.get_rotational_resident_by_user_id(user_id, unit_id, month) if user_id else None
 
+    def _check_additional_type(self, staff_type: StaffType, type_id: Optional[int], unit_id: UUID) -> None:
+        """One of the unit's own staff types goes only with the type ADDITIONAL, and must be the unit's."""
+        if type_id is None:
+            return
+        if staff_type != StaffType.ADDITIONAL:
+            raise StaffTypeError("additional_staff_type_not_allowed", "Only additional staff can have one of the unit's own types")
+        if not self.additional_type_service.exists(type_id, unit_id):
+            raise StaffTypeError("additional_staff_type_not_found", "The staff type doesn't exist in this unit")
+
     def create_member(self, staff_data: StaffCreate):
+        self._check_additional_type(StaffType(staff_data.staff_type), staff_data.additional_staff_type_id, staff_data.unit_id)
         staff_member = self.repository.create(staff_data)
         logger.info("Created staff member %s (unit_id=%s) by %s", staff_member.name, staff_data.unit_id, get_current_user_label())
         return staff_member
@@ -142,6 +156,14 @@ class StaffService:
                     "staff_type_change_requires_move", "A resident becomes another staff type, or back, only by moving them",
                 )
             update_data = {**update_data, "staff_type": StaffType(new_type)}
+            if new_type != StaffType.ADDITIONAL:
+                update_data.setdefault("additional_staff_type_id", None)
+        if update_data.get("additional_staff_type_id") is not None:
+            current = self.get_staff_member(member_id, unit_id)
+            staff_type = update_data.get("staff_type", current.staff_type)
+            # The type they already have may stay, even if it was deleted since.
+            if staff_type != StaffType.ADDITIONAL or update_data["additional_staff_type_id"] != current.additional_staff_type_id:
+                self._check_additional_type(staff_type, update_data["additional_staff_type_id"], unit_id)
         if "archived_since" in update_data:
             self._check_restorable(self.get_staff_member(member_id, unit_id), update_data["archived_since"])
         staff_member = self.repository.update(member_id, unit_id, update_data)
@@ -184,7 +206,9 @@ class StaffService:
                     "staff_member_already_active", "This person already has another active staff record in the unit",
                 )
 
-    def move_member(self, member_id: UUID, unit_id: UUID, staff_type: StaffType, month: str) -> StaffMember:
+    def move_member(
+        self, member_id: UUID, unit_id: UUID, staff_type: StaffType, month: str, additional_staff_type_id: Optional[int] = None,
+    ) -> StaffMember:
         """Moves a resident to non-resident staff, or back, from `month` on. Earlier months — their schedules,
         constraints and on-call shifts — keep the original record, archived from `month`."""
         member = self.get_staff_member(member_id, unit_id)
@@ -192,7 +216,8 @@ class StaffService:
             raise StaffTypeError("staff_move_same_group", "The staff member is already in this staff group")
         if member.archived_since and member.archived_since <= month:
             raise StaffTypeError("staff_member_archived", "An archived staff member can't be moved")
-        moved = self.repository.move(member, staff_type, month)
+        self._check_additional_type(staff_type, additional_staff_type_id, unit_id)
+        moved = self.repository.move(member, staff_type, month, additional_staff_type_id)
         logger.info(
             "Moved staff member %s to %s from %s (unit_id=%s) by %s",
             member.name, staff_type.value, month, unit_id, get_current_user_label(),
