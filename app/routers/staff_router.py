@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from uuid import UUID
-from app.schemas.schemas import StaffCreate, StaffMove, StaffUpdate, StaffResponse
+from app.schemas.schemas import PreferredOnCallStationsUpdate, StaffCreate, StaffMove, StaffUpdate, StaffResponse
 from app.models.models import StaffType
 from app.services.schedule_service import ScheduleService
 from app.services.staff_service import StaffService, StaffTypeError
@@ -46,6 +46,24 @@ def get_resident_units_staff_members(
         for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
     }
 
+@router.put("/preferredOnCallStations", status_code=status.HTTP_204_NO_CONTENT)
+def set_preferred_on_call_stations(
+    data: PreferredOnCallStationsUpdate,
+    service: StaffService = Depends(get_staff_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+) -> None:
+    """Sets a month's preferred on-call stations of several staff members, of any units the user manages: all or none."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
+    try:
+        unit_ids = service.get_members_units(set(data.station_ids_by_member))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    for unit_id in unit_ids:
+        authz.authorize_unit(user, unit_id)
+    service.set_preferred_on_call_stations(data.month, data.station_ids_by_member)
+
 @router.get("/{member_id}", response_model=StaffResponse)
 def get_member(
     member_id: UUID,
@@ -71,7 +89,10 @@ def create_member(
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_unit(user, member_data.unit_id)
     authz.require_admin_role(user)
-    return service.create_member(member_data)
+    try:
+        return service.create_member(member_data)
+    except StaffTypeError as e:
+        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
 
 @router.patch("/{member_id}", response_model=StaffResponse)
 def update_member(
@@ -117,7 +138,7 @@ def move_member(
     authz.authorize_unit(user, unit_id)
     authz.require_admin_role(user)
     try:
-        moved = service.move_member(member_id, unit_id, StaffType(data.staff_type.value), data.month)
+        moved = service.move_member(member_id, unit_id, StaffType(data.staff_type.value), data.month, data.additional_staff_type_id)
         schedule_service.remove_staff_member(member_id, data.month, user.id)
         return moved
     except StaffTypeError as e:

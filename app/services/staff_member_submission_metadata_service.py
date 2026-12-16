@@ -70,6 +70,12 @@ class StaffMemberSubmissionMetadataService:
         )
         return row
 
+    def get_pulled_at(self, unit_id: UUID, month: str, feature: SubmissionFeature) -> Optional[datetime]:
+        """When the unit last pulled the month's submissions of `feature`; None if it never did."""
+        row = self.repository.get_by_unit_month(unit_id, month, FEATURE_SCOPES[feature])
+        pulled_at = ((row.pull_information if row else None) or {}).get(feature.value, {}).get("pulled_at")
+        return datetime.fromisoformat(pulled_at) if pulled_at else None
+
     def assert_window_open(self, unit_id: UUID, month: str, scope: SubmissionScope):
         row = self.repository.get_by_unit_month(unit_id, month, scope)
         label = "On-call submission window" if scope == SubmissionScope.ON_CALL else "Submission window"

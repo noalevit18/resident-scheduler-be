@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Iterable, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,6 +29,11 @@ def staff_on_call_in_stations(station_assignments: list[Optional[dict]], station
         for staff_member_id, station_id in (assignments or {}).items()
         if station_id in station_ids
     }
+
+
+def is_active_in_month(active_since: Optional[str], archived_since: Optional[str], month: str) -> bool:
+    """Whether a staff record with these bounds ("YYYY-MM") covers `month`: from active_since, until archived_since."""
+    return (not active_since or active_since[:7] <= month) and (not archived_since or month < archived_since[:7])
 
 
 class StaffRepository:
@@ -101,6 +106,41 @@ class StaffRepository:
             return set()
         return self._rotational_member_ids(unit_id, month, ids)
 
+    def get_rotational_resident_by_user_id(self, user_id: UUID, unit_id: UUID, month: str) -> Optional[StaffMember]:
+        """The user's resident record in another unit that rotates into nurtured unit `unit_id` in `month`, if any."""
+        records = [
+            member for member in self.db.query(StaffMember).filter(
+                StaffMember.user_id == user_id, StaffMember.unit_id != unit_id, StaffMember.staff_type == StaffType.RESIDENT,
+            )
+            if is_active_in_month(member.active_since, member.archived_since, month)
+        ]
+        rotating_ids = self.get_rotational_resident_ids([member.id for member in records], unit_id, month)
+        return next((member for member in records if member.id in rotating_ids), None)
+
+    def get_rotated_out_units(self, unit_id: UUID, month: str) -> dict[UUID, set[UUID]]:
+        """The unit's own staff members whose rotation in effect in `month` is in another, nurtured unit, with the
+        unit (or units) each one rotates into."""
+        unit_by_rotation = {
+            row.id: row.unit_id for row in self.db.query(StaffRotation.id, StaffRotation.unit_id)
+            .join(Unit, Unit.id == StaffRotation.unit_id)
+            .filter(
+                Unit.id != unit_id, Unit.is_nurtured.is_(True), Unit.active.is_(True),
+                Unit.division_id == StaffRotation.division_id,
+                Unit.division_id == select(Unit.division_id).where(Unit.id == unit_id).scalar_subquery(),
+            )
+        }
+        if not unit_by_rotation:
+            return {}
+        members = self.db.query(StaffMember.id, StaffMember.month_rotation).filter(StaffMember.unit_id == unit_id)
+        units_by_member = {
+            row.id: {
+                unit_by_rotation[rotation_id] for rotation_id in rotation_ids_in_effect(row.month_rotation, month)
+                if rotation_id in unit_by_rotation
+            }
+            for row in members
+        }
+        return {member_id: unit_ids for member_id, unit_ids in units_by_member.items() if unit_ids}
+
     def _attached_on_call_station_ids(self, unit_id: UUID) -> Optional[tuple[UUID, set[int]]]:
         """(division id, ids of the on-call stations attached to nurtured unit
         `unit_id`): those whose staff rotation is mapped to the unit, and those
@@ -165,6 +205,11 @@ class StaffRepository:
             return set()
         return set(ids) & self._attached_on_call_member_ids(unit_id, month)
 
+    def get_by_user_id(self, user_id: UUID, unit_id: UUID) -> list[StaffMember]:
+        """The unit's staff records linked to the user, of any staff type: one moved between residents and
+        non-resident staff has a record per period."""
+        return self.db.query(StaffMember).filter(StaffMember.user_id == user_id, StaffMember.unit_id == unit_id).all()
+
     def get_resident_by_user_id(self, user_id: UUID, unit_id: UUID):
         """The unit's resident linked to the user. One who was moved to non-resident staff and back has a record per
         period: the one still active wins, then the latest."""
@@ -188,11 +233,34 @@ class StaffRepository:
             return obj
         return None
 
-    def move(self, member: StaffMember, staff_type: StaffType, month: str) -> StaffMember:
+    def get_by_ids(self, member_ids: Iterable[UUID]) -> list[StaffMember]:
+        return self.db.query(StaffMember).filter(StaffMember.id.in_(list(member_ids))).all()
+
+    def set_preferred_on_call_stations(self, month: str, station_ids_by_member: dict[UUID, list[int]]) -> None:
+        """Sets the month's list of each member, their other months kept, all at once. The rows are locked and reread,
+        so a change to another month saved meanwhile isn't lost."""
+        members = (
+            self.db.query(StaffMember)
+            .filter(StaffMember.id.in_(list(station_ids_by_member)))
+            .order_by(StaffMember.id)
+            .populate_existing()
+            .with_for_update()
+            .all()
+        )
+        for member in members:
+            member.month_preferred_on_call_stations = {
+                **(member.month_preferred_on_call_stations or {}), month: station_ids_by_member[member.id],
+            }
+        self.db.commit()
+
+    def move(
+        self, member: StaffMember, staff_type: StaffType, month: str, additional_staff_type_id: Optional[int] = None,
+    ) -> StaffMember:
         """Archives `member` from `month` and adds them anew, as `staff_type`, from that month."""
         member.archived_since = month
         moved = StaffMember(
-            unit_id=member.unit_id, user_id=member.user_id, name=member.name, staff_type=staff_type, active_since=month,
+            unit_id=member.unit_id, user_id=member.user_id, name=member.name, staff_type=staff_type,
+            additional_staff_type_id=additional_staff_type_id, active_since=month,
         )
         self.db.add(moved)
         self.db.commit()

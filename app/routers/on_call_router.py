@@ -10,8 +10,6 @@ from app.schemas.schemas import (
     OnCallStationGroupResponse,
     OnCallUnitSettingsWrite,
     OnCallUnitSettingsResponse,
-    OnCallUnitColorsWrite,
-    OnCallUnitColorsResponse,
     OnCallGeneralSettingsWrite,
     OnCallGeneralSettingsResponse,
     MonthlyOnCallShiftsUpdate,
@@ -101,19 +99,26 @@ def _current_user_division_id(user, authz: AuthorizationService) -> UUID:
 
 @router.get("", response_model=MonthlyOnCallShiftsResponse)
 def get_on_call_shifts(
-    unit_id: UUID, month: str, version: int | None = None,
+    unit_id: UUID, month: str, version: int | None = None, published_only: bool = False,
     service: OnCallShiftService = Depends(get_on_call_shift_service),
     privacy_service: OnCallPrivacyService = Depends(get_on_call_privacy_service),
     unit_service: UnitService = Depends(get_unit_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """The unit's roster — only what nurtured units need of it when the unit is hidden from the user."""
+    """The unit's roster — only what nurtured units need of it when the unit is hidden from the user.
+    `published_only`: the latest published one, whatever `version` is; empty when none is published. Drafts and older
+    versions are for admins: anyone else always gets the latest published one."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
     division_id = _division_id_for_unit(unit_id, unit_service)
-    rosters = {unit_id: service.get_monthly(unit_id, month, version)}
+    roster = (
+        service.get_published_monthly(unit_id, month)
+        if published_only or not authz.is_admin(user)
+        else service.get_monthly(unit_id, month, version)
+    )
+    rosters = {unit_id: roster}
     return privacy_service.filter_rosters(user, division_id, month, rosters)[unit_id]
 
 
@@ -127,12 +132,13 @@ def get_resident_units_on_call_shifts(
     current_user: dict = Depends(bind_current_user),
 ):
     """The latest on-call shifts of every active residents unit of the division, by unit — one request for them all.
-    Units hidden from the user are filtered as in GET /onCall."""
+    Units hidden from the user are filtered, and only admins get drafts, as in GET /onCall."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division(user, division_id)
+    get_roster = service.get_monthly if authz.is_admin(user) else service.get_published_monthly
     rosters = {
-        unit_id: service.get_monthly(unit_id, month, None)
+        unit_id: get_roster(unit_id, month)
         for unit_id in unit_service.get_active_resident_mode_unit_ids(division_id)
     }
     return privacy_service.filter_rosters(user, division_id, month, rosters)
@@ -180,9 +186,11 @@ def get_on_call_day_stations(
     current_user: dict = Depends(bind_current_user),
 ):
     """The unit's changes to the stations its rotations give it, for the month — as of the shared on-call
-    scheduling `version` (its latest changes at or below it), the latest when omitted."""
+    scheduling `version` (its latest changes at or below it), the latest when omitted. They belong to the scheduling
+    page's drafts, so they're for admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
     authz.authorize_division_view(user, unit_id)
     try:
         return service.get_month(unit_id, month, version)
@@ -198,9 +206,10 @@ def get_resident_units_on_call_day_stations(
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """The latest day-station changes of every active residents unit of the division, by unit."""
+    """The latest day-station changes of every active residents unit of the division, by unit. For admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
     authz.authorize_division(user, division_id)
     try:
         return {
@@ -218,9 +227,10 @@ def get_on_call_day_stations_history(
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """Every saved version of the unit+month's day-station changes, newest first."""
+    """Every saved version of the unit+month's day-station changes, newest first. For admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
     authz.authorize_division_view(user, unit_id)
     return service.get_version_history(unit_id, month)
 
@@ -288,9 +298,10 @@ def get_on_call_day_notes(
     current_user: dict = Depends(bind_current_user),
 ):
     """The month's day notes — the division's, or `unit_id`'s when on-call is handled per unit. Always the latest
-    (notes aren't versioned)."""
+    (notes aren't versioned or published), so they're for admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
     authz.authorize_division(user, division_id)
     scope_error = _day_notes_scope_error(division_id, unit_id, settings_service, unit_service)
     if scope_error:
@@ -336,9 +347,11 @@ def get_on_call_shift_history(
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
+    """Every saved version, drafts included: for the unit's admins only."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit_view(user, unit_id)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
     return service.get_version_history(unit_id, month)
 
 
@@ -423,9 +436,10 @@ def get_on_call_scheduling_history(
     current_user: dict = Depends(bind_current_user),
 ):
     """Every shared version of `unit_id`'s division+month, newest first — only what was saved for `unit_id` when the
-    division handles on-call per unit. Refused for a unit hidden from the user."""
+    division handles on-call per unit. For admins only, and refused for a unit hidden from them."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
     authz.authorize_division_view(user, unit_id)
     division_id = _division_id_for_unit(unit_id, unit_service)
     privacy_service.require_visible(user, unit_id, division_id)
@@ -731,20 +745,3 @@ def replace_on_call_unit_settings(
         return _settings_error_response(e)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-
-
-@router.put("/unitColors", response_model=OnCallUnitColorsResponse)
-def replace_on_call_unit_colors(
-    data: OnCallUnitColorsWrite,
-    service: OnCallSettingsService = Depends(get_on_call_settings_service),
-    authz: AuthorizationService = Depends(get_authorization_service),
-    current_user: dict = Depends(bind_current_user),
-):
-    """Sets the listed units' on-call colors (used by the schedule's Excel export); read back via /metadata."""
-    user = authz.get_logged_in_user_or_raise(current_user)
-    authz.require_admin_role(user)
-    division_id = _current_user_division_id(user, authz)
-    try:
-        return service.update_unit_colors(division_id, data)
-    except OnCallSettingsError as e:
-        return _settings_error_response(e)

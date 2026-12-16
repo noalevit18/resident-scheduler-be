@@ -24,10 +24,6 @@ class OnCallStationDivisionMismatchError(Exception):
         super().__init__(message)
 
 
-class OnCallStationNotOpenToExternalError(OnCallStationDivisionMismatchError):
-    """An external physician was assigned to a station not open to external physicians (400)."""
-
-
 class OnCallShiftService:
     """A unit's on-call roster. `station_assignments` is keyed by the on-call
     resident's id — a staff member's or one of the unit's external on-call
@@ -56,7 +52,7 @@ class OnCallShiftService:
         )
 
     def _to_monthly_response(self, rows: list[OnCallShift], status_row) -> MonthlyOnCallShiftsResponse:
-        """`status_row` is the month's latest version."""
+        """`status_row` is the month's latest version, or the latest published one when only that is asked for."""
         return MonthlyOnCallShiftsResponse(
             shifts=[self._to_response(r) for r in rows],
             version=status_row.version if status_row else 0,
@@ -84,6 +80,12 @@ class OnCallShiftService:
             rows = self.repository.get_by_month(unit_id, month)
         return self._to_monthly_response(rows, status_row)
 
+    def get_published_monthly(self, unit_id: UUID, month: str) -> MonthlyOnCallShiftsResponse:
+        """The unit's latest published roster, even when a newer draft was saved; empty when none is published."""
+        version_row = self.repository.get_latest_published(unit_id, month)
+        rows = self.repository.get_by_version(unit_id, month, version_row.version) if version_row else []
+        return self._to_monthly_response(rows, version_row)
+
     def get_version_history(self, unit_id: UUID, month: str) -> list[OnCallShiftHistoryResponse]:
         return [self._to_history_response(version_row) for version_row in self.repository.get_version_history(unit_id, month)]
 
@@ -108,8 +110,7 @@ class OnCallShiftService:
         return self._to_history_response(rows[0])
 
     def validate_shifts(self, unit_id: UUID, division_id: UUID, month: str, entries: list[OnCallShiftEntry]) -> None:
-        """Rejects entries outside the month, unknown residents, or stations that aren't the division's (or open to
-        the external physicians assigned to them)."""
+        """Rejects entries outside the month, unknown residents, or stations that aren't the division's."""
         for entry in entries:
             if entry.date.strftime("%Y-%m") != month:
                 raise ValueError(f"Entry date {entry.date} is not in month {month}")
@@ -127,16 +128,6 @@ class OnCallShiftService:
         if set(station_ids) - set(existing_stations.keys()):
             raise OnCallStationDivisionMismatchError(
                 "on_call_station_wrong_division", "One or more stations are not in this division",
-            )
-        if any(
-            not existing_stations[station_id].open_to_external
-            for e in entries
-            for sid, station_id in e.station_assignments.items()
-            if sid in external_ids
-        ):
-            raise OnCallStationNotOpenToExternalError(
-                "on_call_station_not_open_to_external",
-                "External physicians can only be assigned to stations open to external physicians",
             )
 
     def write_shifts(

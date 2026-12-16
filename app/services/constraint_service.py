@@ -10,7 +10,8 @@ from app.services.staff_member_submission_metadata_service import StaffMemberSub
 from app.services.constraint_type_service import ConstraintTypeService
 from app.services.staff_service import StaffService
 from app.schemas.schemas import (
-    ConstraintEntry, MonthlyConstraintsUpdate, ConstraintUserComment, ConstraintUserComments, SubmissionFeature,
+    ConstraintEntry, MonthlyConstraintsUpdate, ConstraintUserComment, ConstraintUserComments, RotatedOutConstraintResponse,
+    RotatedOutConstraintsResponse, SubmissionFeature,
 )
 from app.context import get_current_user_label
 
@@ -58,6 +59,39 @@ class ConstraintService:
             rows = self.repository.get_by_month(unit_id, month)
         submissions = self.submission_repository.get_by_unit_month(unit_id, month)
         return {"constraints": rows, "user_comments": self.get_users_comments(submissions)}
+
+    def get_rotated_out_constraints(self, unit_id: UUID, month: str) -> RotatedOutConstraintsResponse:
+        """What the unit's residents rotating into nurtured units have there in the month: the constraints those units'
+        calendars hold, and the residents' comments. The residents' submissions count only once the nurtured unit has
+        pulled them."""
+        members_by_unit: dict[UUID, set[UUID]] = defaultdict(set)
+        for member_id, rotation_unit_ids in self.staff_service.get_rotated_out_units(unit_id, month).items():
+            for rotation_unit_id in rotation_unit_ids:
+                members_by_unit[rotation_unit_id].add(member_id)
+
+        constraints: list[RotatedOutConstraintResponse] = []
+        pulled_submissions: list = []
+        for rotation_unit_id, member_ids in members_by_unit.items():
+            for row in self.repository.get_by_month(rotation_unit_id, month):
+                held_ids = [member_id for member_id in row.staff_member_ids if member_id in member_ids]
+                if not held_ids:
+                    continue
+                ranks = row.staff_member_ranks or {}
+                constraints.append(RotatedOutConstraintResponse(
+                    unit_id=rotation_unit_id, type_id=row.type_id, date=row.date, staff_member_ids=held_ids,
+                    staff_member_ranks={i: ranks[str(i)] for i in held_ids if str(i) in ranks},
+                ))
+            pulled_at = self.submission_metadata_service.get_pulled_at(
+                rotation_unit_id, month, SubmissionFeature.constraints,
+            )
+            if pulled_at is not None:
+                pulled_submissions += [
+                    s for s in self.submission_repository.get_by_unit_month(rotation_unit_id, month)
+                    if s.staff_member_id in member_ids and s.updated_at <= pulled_at
+                ]
+        return RotatedOutConstraintsResponse(
+            constraints=constraints, user_comments=self.get_users_comments(pulled_submissions),
+        )
 
     def get_version_history(self, unit_id: UUID, month: str):
         return self.repository.get_version_history(unit_id, month)

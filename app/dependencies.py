@@ -3,6 +3,7 @@ from fastapi import Depends
 from app.database import get_db
 
 # Repositories
+from app.repositories.additional_staff_type_repository import AdditionalStaffTypeRepository
 from app.repositories.constraint_repository import ConstraintRepository
 from app.repositories.constraint_type_repository import ConstraintTypeRepository
 from app.repositories.on_call_constraint_repository import OnCallConstraintRepository
@@ -29,6 +30,7 @@ from app.repositories.staff_settings_repository import StaffCertificationReposit
 from app.repositories.special_date_repository import SpecialDateRepository
 
 # Services
+from app.services.additional_staff_type_service import AdditionalStaffTypeService
 from app.services.constraint_service import ConstraintService
 from app.services.constraint_type_service import ConstraintTypeService
 from app.services.on_call_constraint_service import OnCallConstraintService
@@ -51,7 +53,9 @@ from app.services.station_service import StationService
 from app.services.unit_service import UnitService
 from app.services.division_service import DivisionService
 from app.services.schedule_service import ScheduleService
+from app.services.schedule_privacy_service import SchedulePrivacyService
 from app.services.user_service import UserService
+from app.services.user_access_service import UserAccessService
 from app.services.metadata_service import MetadataService
 from app.services.staff_settings_service import StaffCertificationService, StaffRotationService, StaffSettingsService
 from app.services.special_date_service import SpecialDateService
@@ -81,6 +85,7 @@ def get_user_repository(db: Session = Depends(get_db)): return UserRepository(db
 def get_metadata_repository(db: Session = Depends(get_db)): return MetadataRepository(db)
 def get_certification_repository(db: Session = Depends(get_db)): return StaffCertificationRepository(db)
 def get_staff_rotation_repository(db: Session = Depends(get_db)): return StaffRotationRepository(db)
+def get_additional_staff_type_repository(db: Session = Depends(get_db)): return AdditionalStaffTypeRepository(db)
 def get_special_date_repository(db: Session = Depends(get_db)): return SpecialDateRepository(db)
 
 # --- Service Factories     ---
@@ -94,15 +99,26 @@ def get_user_service(
     division_service: DivisionService = Depends(get_division_service)
 ):
     return UserService(repo, unit_service, division_service)
+def get_additional_staff_type_service(
+    repo: AdditionalStaffTypeRepository = Depends(get_additional_staff_type_repository),
+): return AdditionalStaffTypeService(repo)
 def get_staff_service(
     repo: StaffRepository = Depends(get_staff_repository),
     user_service: UserService = Depends(get_user_service),
-): return StaffService(repo, user_service)
+    additional_type_service: AdditionalStaffTypeService = Depends(get_additional_staff_type_service),
+): return StaffService(repo, user_service, additional_type_service)
 def get_authorization_service(
     user_service: UserService = Depends(get_user_service),
     unit_service: UnitService = Depends(get_unit_service),
     division_service: DivisionService = Depends(get_division_service),
 ): return AuthorizationService(user_service, unit_service, division_service)
+def get_user_access_service(
+    authz: AuthorizationService = Depends(get_authorization_service),
+    unit_service: UnitService = Depends(get_unit_service),
+): return UserAccessService(authz, unit_service)
+def get_schedule_privacy_service(
+    unit_service: UnitService = Depends(get_unit_service),
+): return SchedulePrivacyService(unit_service)
 def get_staff_member_submission_metadata_service(
     repo: StaffMemberSubmissionMetadataRepository = Depends(get_staff_member_submission_metadata_repository),
     user_service: UserService = Depends(get_user_service),
@@ -197,7 +213,8 @@ def get_station_service(
     repo: StationRepository = Depends(get_station_repository),
     on_call_station_service: OnCallStationService = Depends(get_on_call_station_service),
     unit_service: UnitService = Depends(get_unit_service),
-): return StationService(repo, on_call_station_service, unit_service)
+    additional_type_service: AdditionalStaffTypeService = Depends(get_additional_staff_type_service),
+): return StationService(repo, on_call_station_service, unit_service, additional_type_service)
 def get_schedule_service(
     repo: ScheduleRepository = Depends(get_schedule_repository),
     station_service: StationService = Depends(get_station_service),

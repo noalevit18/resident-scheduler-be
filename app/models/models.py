@@ -161,11 +161,27 @@ class Unit(Base):
     # Nurtured units: the fewest rotational residents that must be present in the
     # unit every day (not on vacation, on-call before/after, etc.). Null = no minimum.
     min_rotational_residents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Privacy mode: the daily schedule is visible only to the unit itself, the nurtured units and
+    # the units listed in unit_schedule_permissions (see SchedulePrivacyService). Ignored for nurtured units.
+    is_schedule_private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     division: Mapped["Division"] = relationship("Division", back_populates="units")
     users: Mapped[List["User"]] = relationship("User", back_populates="unit")
+
+
+class UnitSchedulePermission(Base):
+    """`permitted_unit_id` may view `unit_id`'s daily schedule while that unit's privacy mode is on."""
+    __tablename__ = "unit_schedule_permissions"
+    __table_args__ = (
+        CheckConstraint("unit_id <> permitted_unit_id", name="unit_schedule_permissions_other_unit_check"),
+    )
+
+    unit_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"), primary_key=True)
+    permitted_unit_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"), primary_key=True, index=True,
+    )
 
 
 class StaffRotation(Base):
@@ -190,6 +206,23 @@ class StaffCertification(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class AdditionalStaffType(Base):
+    """A kind of non-resident staff a unit defined for itself (e.g. "Nurse"), beside the built-in ones. Its staff
+    members and stations have the type ADDITIONAL and point here. Soft-deleted, so past months keep its name."""
+    __tablename__ = "additional_staff_types"
+    __table_args__ = (
+        Index(
+            "ux_additional_staff_types_unit_id_name_active", "unit_id", text("lower(name)"), unique=True,
+            postgresql_where=text("NOT is_deleted"), sqlite_where=text("NOT is_deleted"),
+        ),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    unit_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class StaffMember(Base):
     __tablename__ = "staff_members"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
@@ -199,11 +232,18 @@ class StaffMember(Base):
     staff_type: Mapped[StaffType] = mapped_column(
         SQLEnum(StaffType, name="staff_type"), default=StaffType.RESIDENT, server_default="RESIDENT", nullable=False,
     )
+    # One of the unit's own types; only with staff_type ADDITIONAL.
+    additional_staff_type_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("additional_staff_types.id", ondelete="SET NULL"),
+    )
     month_rotation: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     month_certifications: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     # {"YYYY-MM": {"<on_call_station_id>": rank}} — on-call stations the member is
-    # certified for that month, each with the member's rank there (1..5, 5 = strongest).
+    # certified for that month, each with a rank (1..5) that's no longer used.
     month_on_call_certifications: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
+    # {"YYYY-MM": [on_call_station_id, ...]} — the stations preferred for the member; like the
+    # certifications, a month without an entry carries on the last one before it ([]: none).
+    month_preferred_on_call_stations: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     active_since: Mapped[Optional[str]] = mapped_column(Text)
     archived_since: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -291,6 +331,9 @@ class ExternalOnCallPhysician(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     activation_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # {"<on_call_station_id>": rank} — as in StaffMember.month_on_call_certifications, but the same every month.
+    # Only the stations open to external physicians count.
+    on_call_certifications: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
@@ -322,6 +365,7 @@ class OnCallStation(Base):
     # {"bg", "text", "border", "is_custom"} — same shape as ConstraintType.color.
     color: Mapped[Optional[dict]] = mapped_column(JSONB)
     number_of_residents: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    # No longer used: every certified resident, and external physician, can take the station. Kept for older clients.
     requires_independent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     open_to_external: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     distribution_mode: Mapped[OnCallDistributionMode] = mapped_column(
@@ -389,6 +433,10 @@ class Station(Base):
         SQLEnum(StationAssigneeType, name="station_assignee_type"),
         default=StationAssigneeType.RESIDENT, server_default="RESIDENT", nullable=False,
     )
+    # One of the unit's own staff types; only with assignee_type ADDITIONAL.
+    additional_staff_type_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("additional_staff_types.id", ondelete="SET NULL"),
+    )
     # The Firestore `stations` doc id this row was migrated from (NULL for
     # stations created through the API) — lets the migration script upsert.
     firestore_id: Mapped[Optional[str]] = mapped_column(Text)
@@ -434,6 +482,10 @@ class StationVersion(Base):
     assignee_type: Mapped[StationAssigneeType] = mapped_column(
         SQLEnum(StationAssigneeType, name="station_assignee_type", create_type=False),
         default=StationAssigneeType.RESIDENT, server_default="RESIDENT", nullable=False,
+    )
+    # One of the unit's own staff types; only with assignee_type ADDITIONAL.
+    additional_staff_type_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("additional_staff_types.id", ondelete="SET NULL"),
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))

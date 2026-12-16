@@ -1,7 +1,8 @@
 import logging
 
 from app.models.models import ExternalOnCallPhysician, StaffMember, StaffType
-from app.repositories.staff_repository import StaffRepository
+from app.repositories.staff_repository import StaffRepository, is_active_in_month
+from app.services.additional_staff_type_service import AdditionalStaffTypeService
 from app.services.user_service import UserService
 from app.schemas.schemas import StaffCreate
 from app.context import get_current_user_label
@@ -21,8 +22,11 @@ class StaffTypeError(Exception):
 
 
 class StaffService:
-    def __init__(self, repository: StaffRepository, user_service: UserService):
+    def __init__(
+        self, repository: StaffRepository, user_service: UserService, additional_type_service: AdditionalStaffTypeService,
+    ):
         self.repository = repository
+        self.additional_type_service = additional_type_service
         self.user_service = user_service
 
     def get_all_members(self, unit_id: UUID, month: Optional[str] = None):
@@ -43,8 +47,32 @@ class StaffService:
         return members + rotational + on_call
 
     def get_residents(self, unit_id: UUID) -> list[StaffMember]:
-        """The unit's own residents: the staff who submit constraints and take on-call shifts."""
+        """The unit's own residents: the staff who take on-call shifts and submit on-call constraints."""
         return [member for member in self.repository.get_all(unit_id) if member.staff_type == StaffType.RESIDENT]
+
+    def get_rotational_residents(self, unit_id: UUID, month: str) -> list[StaffMember]:
+        """In a nurtured unit, the other units' residents rotating into it in `month`, active that month."""
+        return [
+            member for member in self.repository.get_rotational_residents(unit_id, month)
+            if member.staff_type == StaffType.RESIDENT
+            and is_active_in_month(member.active_since, member.archived_since, month)
+        ]
+
+    def get_rotated_out_ids(self, unit_id: UUID, month: str) -> set[UUID]:
+        """The unit's own staff members who work in a nurtured unit in `month`, by their rotation."""
+        return set(self.get_rotated_out_units(unit_id, month))
+
+    def get_rotated_out_units(self, unit_id: UUID, month: str) -> dict[UUID, set[UUID]]:
+        """The staff members of get_rotated_out_ids, with the nurtured units each one works in."""
+        return self.repository.get_rotated_out_units(unit_id, month)
+
+    def is_rotated_out(self, member: StaffMember, month: str) -> bool:
+        """Whether a unit's resident works in a nurtured unit instead of their own in `month`."""
+        return (
+            member.staff_type == StaffType.RESIDENT
+            and is_active_in_month(member.active_since, member.archived_since, month)
+            and member.id in self.get_rotated_out_ids(member.unit_id, month)
+        )
 
     def get_attached_on_call_external_physicians(self, unit_id: UUID, month: str) -> list[ExternalOnCallPhysician]:
         """In a nurtured unit, the other units' external physicians on call in `month` in an on-call station
@@ -75,14 +103,46 @@ class StaffService:
         return member_ids | self.repository.get_attached_on_call_resident_ids(others, unit_id, month)
 
     def is_logged_in_user_a_staff_member(self, unit_id: UUID, current_user: dict):
-        """The logged-in user's resident record in the unit (only residents submit constraints)."""
+        """The logged-in user's resident record in the unit (only residents submit on-call constraints)."""
         user_id = self.user_service.get_logged_in_user_id(current_user)
         staff_member = self.repository.get_resident_by_user_id(user_id, unit_id) if user_id else None
         if not staff_member:
             raise ValueError("Logged-in user has no staff member record in this unit")
         return staff_member
 
+    def find_logged_in_member(self, unit_id: UUID, month: str, current_user: dict) -> Optional[StaffMember]:
+        """The logged-in user's own staff record in the unit, of any staff type: the one covering `month` when they were
+        moved between residents and non-resident staff, else the latest."""
+        user_id = self.user_service.get_logged_in_user_id(current_user)
+        if not user_id:
+            return None
+        return max(
+            self.repository.get_by_user_id(user_id, unit_id),
+            key=lambda member: (
+                is_active_in_month(member.active_since, member.archived_since, month),
+                member.archived_since is None, member.archived_since or "", member.active_since or "",
+            ),
+            default=None,
+        )
+
+    def find_logged_in_rotational_resident(
+        self, unit_id: UUID, month: str, current_user: dict,
+    ) -> Optional[StaffMember]:
+        """The logged-in user's resident record of another unit, when it rotates into nurtured unit `unit_id` in `month`."""
+        user_id = self.user_service.get_logged_in_user_id(current_user)
+        return self.repository.get_rotational_resident_by_user_id(user_id, unit_id, month) if user_id else None
+
+    def _check_additional_type(self, staff_type: StaffType, type_id: Optional[int], unit_id: UUID) -> None:
+        """One of the unit's own staff types goes only with the type ADDITIONAL, and must be the unit's."""
+        if type_id is None:
+            return
+        if staff_type != StaffType.ADDITIONAL:
+            raise StaffTypeError("additional_staff_type_not_allowed", "Only additional staff can have one of the unit's own types")
+        if not self.additional_type_service.exists(type_id, unit_id):
+            raise StaffTypeError("additional_staff_type_not_found", "The staff type doesn't exist in this unit")
+
     def create_member(self, staff_data: StaffCreate):
+        self._check_additional_type(StaffType(staff_data.staff_type), staff_data.additional_staff_type_id, staff_data.unit_id)
         staff_member = self.repository.create(staff_data)
         logger.info("Created staff member %s (unit_id=%s) by %s", staff_member.name, staff_data.unit_id, get_current_user_label())
         return staff_member
@@ -96,6 +156,14 @@ class StaffService:
                     "staff_type_change_requires_move", "A resident becomes another staff type, or back, only by moving them",
                 )
             update_data = {**update_data, "staff_type": StaffType(new_type)}
+            if new_type != StaffType.ADDITIONAL:
+                update_data.setdefault("additional_staff_type_id", None)
+        if update_data.get("additional_staff_type_id") is not None:
+            current = self.get_staff_member(member_id, unit_id)
+            staff_type = update_data.get("staff_type", current.staff_type)
+            # The type they already have may stay, even if it was deleted since.
+            if staff_type != StaffType.ADDITIONAL or update_data["additional_staff_type_id"] != current.additional_staff_type_id:
+                self._check_additional_type(staff_type, update_data["additional_staff_type_id"], unit_id)
         if "archived_since" in update_data:
             self._check_restorable(self.get_staff_member(member_id, unit_id), update_data["archived_since"])
         staff_member = self.repository.update(member_id, unit_id, update_data)
@@ -106,6 +174,22 @@ class StaffService:
             staff_member.name, unit_id, sorted(update_data.keys()), get_current_user_label(),
         )
         return staff_member
+
+    def get_members_units(self, member_ids: set[UUID]) -> set[UUID]:
+        """The units of these staff members; raises when one of them doesn't exist."""
+        members = self.repository.get_by_ids(member_ids)
+        if {member.id for member in members} != member_ids:
+            raise ValueError("Staff member not found")
+        return {member.unit_id for member in members}
+
+    def set_preferred_on_call_stations(self, month: str, station_ids_by_member: dict[UUID, list[int]]) -> None:
+        self.repository.set_preferred_on_call_stations(
+            month, {member_id: sorted(set(station_ids)) for member_id, station_ids in station_ids_by_member.items()},
+        )
+        logger.info(
+            "Set the preferred on-call stations of %d staff members (month=%s) by %s",
+            len(station_ids_by_member), month, get_current_user_label(),
+        )
 
     def _check_restorable(self, member: StaffMember, archived_since: Optional[str]) -> None:
         """Refuses to bring an archived member back (or archive them later) into months another record of the same
@@ -122,7 +206,9 @@ class StaffService:
                     "staff_member_already_active", "This person already has another active staff record in the unit",
                 )
 
-    def move_member(self, member_id: UUID, unit_id: UUID, staff_type: StaffType, month: str) -> StaffMember:
+    def move_member(
+        self, member_id: UUID, unit_id: UUID, staff_type: StaffType, month: str, additional_staff_type_id: Optional[int] = None,
+    ) -> StaffMember:
         """Moves a resident to non-resident staff, or back, from `month` on. Earlier months — their schedules,
         constraints and on-call shifts — keep the original record, archived from `month`."""
         member = self.get_staff_member(member_id, unit_id)
@@ -130,7 +216,8 @@ class StaffService:
             raise StaffTypeError("staff_move_same_group", "The staff member is already in this staff group")
         if member.archived_since and member.archived_since <= month:
             raise StaffTypeError("staff_member_archived", "An archived staff member can't be moved")
-        moved = self.repository.move(member, staff_type, month)
+        self._check_additional_type(staff_type, additional_staff_type_id, unit_id)
+        moved = self.repository.move(member, staff_type, month, additional_staff_type_id)
         logger.info(
             "Moved staff member %s to %s from %s (unit_id=%s) by %s",
             member.name, staff_type.value, month, unit_id, get_current_user_label(),

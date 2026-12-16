@@ -44,6 +44,10 @@ class UserRepository:
         user = query.first()
         return UserResponse.model_validate(user) if user else None
 
+    def get_by_id(self, user_id: UUID):
+        user = self.db.query(UserModel).filter(UserModel.id == user_id, UserModel.is_deleted.is_(False)).first()
+        return UserResponse.model_validate(user) if user else None
+
     def get_by_firebase_uid(self, firebase_uid: str, include_deleted: bool = False):
         query = self.db.query(UserModel).filter(UserModel.firebase_uid == firebase_uid)
         if not include_deleted:
@@ -70,7 +74,7 @@ class UserRepository:
         return [UserResponse.model_validate(u) for u in query.all()]
 
     def create(self, data: User):
-        payload = data.model_dump(exclude={"id", "created_at", "updated_at"})
+        payload = data.model_dump(exclude={"id", "firebase_uid", "created_at", "updated_at"})
         db_obj = UserModel(**payload)
         self.db.add(db_obj)
         self.db.commit()

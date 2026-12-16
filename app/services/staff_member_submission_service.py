@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from typing import Optional
 from uuid import UUID
 
-from app.models.models import ConstraintTypeScope, FridayMode, SpecialDateType, SubmissionScope
+from app.models.models import ConstraintTypeScope, FridayMode, SpecialDateType, StaffMember, SubmissionScope
 from app.repositories.constraint_repository import month_bounds
 from app.repositories.staff_member_submission_repository import StaffMemberSubmissionRepository
 from app.services.constraint_type_service import ConstraintTypeService
@@ -22,7 +22,9 @@ FRIDAY = 4  # date.weekday()
 class StaffMemberSubmissionService:
     """The daily schedule's self-serve submission form: a date's constraint
     type or Friday rank, plus the month's general comment. On-call wishes
-    have their own form (OnCallSubmissionService)."""
+    have their own form (OnCallSubmissionService). Open to the unit's staff of
+    any type and, in a nurtured unit, to the residents rotating into it that month: they submit only there, not in
+    their home unit."""
 
     def __init__(
         self,
@@ -38,6 +40,20 @@ class StaffMemberSubmissionService:
         self.special_date_service = special_date_service
         self.constraint_type_service = constraint_type_service
 
+    def _resolve_self(self, unit_id: UUID, month: str, current_user: dict) -> StaffMember:
+        """The caller's staff record in the unit, else their resident record rotating into it in `month`."""
+        member = (
+            self.staff_service.find_logged_in_member(unit_id, month, current_user)
+            or self.staff_service.find_logged_in_rotational_resident(unit_id, month, current_user)
+        )
+        if member is None:
+            raise ValueError("Logged-in user has no staff member record in this unit")
+        return member
+
+    def is_rotational_resident(self, unit_id: UUID, month: str, current_user: dict) -> bool:
+        """Whether the caller rotates into nurtured unit `unit_id` in `month` from another unit."""
+        return self.staff_service.find_logged_in_rotational_resident(unit_id, month, current_user) is not None
+
     def get_member_month(
         self, unit_id: UUID, month: str, current_user: dict, staff_member_id: Optional[UUID] = None,
         is_admin: bool = False,
@@ -49,32 +65,38 @@ class StaffMemberSubmissionService:
         AuthorizationService documents as this service's responsibility to
         enforce."""
         if staff_member_id is None:
-            staff_member = self.staff_service.is_logged_in_user_a_staff_member(unit_id, current_user)
+            staff_member = self._resolve_self(unit_id, month, current_user)
             target_id = staff_member.id
         elif is_admin:
-            self.staff_service.get_staff_member(staff_member_id, unit_id)  # raises ValueError if not in this unit
+            if staff_member_id not in self.staff_service.get_unit_member_ids([staff_member_id], unit_id, month):
+                raise ValueError("Staff member not found")
             target_id = staff_member_id
         else:
-            staff_member = self.staff_service.is_logged_in_user_a_staff_member(unit_id, current_user)
+            staff_member = self._resolve_self(unit_id, month, current_user)
             if staff_member.id != staff_member_id:
                 raise AuthorizationError("You can only view your own submission")
             target_id = staff_member_id
         return self.repository.get_by_member_month(unit_id, target_id, month)
 
     def has_submitted_this_month(self, unit_id: UUID, current_user: dict) -> Optional[bool]:
-        try:
-            staff_member = self.staff_service.is_logged_in_user_a_staff_member(unit_id, current_user)
-        except ValueError:
-            return None
         month = date.today().strftime("%Y-%m")
+        staff_member = self.staff_service.find_logged_in_member(unit_id, month, current_user)
+        if staff_member is None:
+            return None
         return self.repository.has_member_submitted(unit_id, staff_member.id, month)
 
     def get_submission_status(self, unit_id: UUID, month: str):
-        """One row per resident in the unit, flagging whether they have
-        submitted anything (any entry, including the general comment) for
-        this month yet."""
-        members = self.staff_service.get_residents(unit_id)
+        """One row per staff member who submits in the unit this month, flagging
+        whether they have submitted anything (any entry, including the general
+        comment) yet: its own staff and the residents rotating into it. Its own
+        residents rotating into a nurtured unit submit there, so they're listed
+        only if they submitted here."""
         submitted_ids = self.repository.get_submitted_staff_ids(unit_id, month)
+        rotated_out_ids = self.staff_service.get_rotated_out_ids(unit_id, month)
+        members = [
+            m for m in self.staff_service.get_all_members(unit_id)
+            if m.id not in rotated_out_ids or m.id in submitted_ids
+        ] + self.staff_service.get_rotational_residents(unit_id, month)
         return [
             {"staff_member_id": m.id, "name": m.name, "submitted": m.id in submitted_ids}
             for m in members
@@ -130,7 +152,11 @@ class StaffMemberSubmissionService:
     def update_member_month(
         self, unit_id: UUID, month: str, data: MemberMonthlySubmissionUpdate, current_user: dict, empty: bool = False,
     ):
-        staff_member = self.staff_service.is_logged_in_user_a_staff_member(unit_id, current_user)
+        staff_member = self._resolve_self(unit_id, month, current_user)
+        if staff_member.unit_id == unit_id and self.staff_service.is_rotated_out(staff_member, month):
+            logger.info("Refused a home-unit submission of rotating resident %s (unit_id=%s, month=%s)",
+                        staff_member.id, unit_id, month)
+            raise AuthorizationError("This month's requests are submitted in the unit you rotate into")
 
         general_comment_entries = [e for e in data.entries if e.date is None]
         if len(general_comment_entries) > 1:

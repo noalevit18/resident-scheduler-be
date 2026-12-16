@@ -92,7 +92,7 @@ class FakeStaffRepository:
 
 
 def _staff_service() -> StaffService:
-    return StaffService(FakeStaffRepository(), SimpleNamespace())  # type: ignore[arg-type]
+    return StaffService(FakeStaffRepository(), SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
 
 
 def test_rotational_residents_join_the_staff_list_only_with_a_month() -> None:
@@ -235,11 +235,11 @@ def test_metadata_exposes_nurtured_fields() -> None:
         is_nurtured=True, min_rotational_residents=2,
     )
     service = MetadataService(SimpleNamespace(get_units=lambda division_id: [unit]))  # type: ignore[arg-type]
-    meta = service.get_division_metadata(uuid4())["units"][str(ICU)]
+    meta = service.get_division_metadata(uuid4(), set())["units"][str(ICU)]
     assert meta["is_nurtured"] is True
     assert meta["min_rotational_residents"] == 2
 
 
 def test_metadata_of_a_division_without_units() -> None:
     service = MetadataService(SimpleNamespace(get_units=lambda division_id: []))  # type: ignore[arg-type]
-    assert service.get_division_metadata(uuid4()) == {"units": {}}
+    assert service.get_division_metadata(uuid4(), set()) == {"units": {}}

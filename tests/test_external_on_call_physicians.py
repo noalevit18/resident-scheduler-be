@@ -88,7 +88,7 @@ class FakeRepository:
         obj = ExternalOnCallPhysician(
             id=uuid4(), unit_id=unit_id, name=data.name, user_id=data.user_id,
             created_by=created_by, created_at=datetime.now(timezone.utc), archived_at=None, archived_by=None,
-            activation_date=data.activation_date,
+            activation_date=data.activation_date, on_call_certifications=data.on_call_certifications,
         )
         self._check_unique(obj)
         self.rows[obj.id] = obj
@@ -248,3 +248,28 @@ def test_physician_of_another_unit_is_not_found() -> None:
         service.archive(physician.id, OTHER_UNIT, ADMIN)
     with pytest.raises(ExternalOnCallPhysicianNotFoundError):
         service.update(physician.id, OTHER_UNIT, {"name": "X"})
+
+
+# --- On-call certifications ---
+
+def test_on_call_certifications_are_saved_and_updated() -> None:
+    service = _service()
+    data = ExternalOnCallPhysicianCreate.model_validate(
+        {"unitId": str(UNIT), "name": "Dr. Levi", "activationDate": "2026-12-01", "onCallCertifications": {"7": 5, "8": 1}}
+    )
+    physician = service.create(UNIT, data, ADMIN)
+    assert ExternalOnCallPhysicianResponse.model_validate(physician).on_call_certifications == {7: 5, 8: 1}
+    update = ExternalOnCallPhysicianUpdate.model_validate({"onCallCertifications": {"8": 5}})
+    updated = service.update(physician.id, UNIT, update.model_dump(exclude_unset=True))
+    assert updated.on_call_certifications == {8: 5}
+
+
+def test_a_physician_is_certified_for_no_station_unless_stated() -> None:
+    physician = _service().create(UNIT, ExternalOnCallPhysicianCreate(unit_id=UNIT, activation_date=ACTIVATION, name="Dr. Levi"), ADMIN)
+    assert physician.on_call_certifications == {}
+
+
+@pytest.mark.parametrize("certifications", [None, {"7": 0}, {"7": 6}, {"ER": 5}])
+def test_invalid_on_call_certifications_are_rejected(certifications: Optional[dict[str, int]]) -> None:
+    with pytest.raises(ValidationError):
+        ExternalOnCallPhysicianUpdate.model_validate({"onCallCertifications": certifications})

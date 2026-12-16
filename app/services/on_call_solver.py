@@ -10,9 +10,10 @@ an unfilled slot > a priority unit's resident's unhonored want of its "turns" st
 nurtured unit below its rotational minimum > a sandwich > uneven days of each "turns" station between its turn units
 (then a unit's two days of it in a row, then their weekend days) > uneven shifts in each "turns" station among a
 unit's residents who can take it > uneven weekend shifts (counting the previous month's) > uneven total shifts > many of a
-rotation's residents out of the daily schedule for on-call the same day > a "prefer not" day > a resident's shifts
-close together (rather than spread over the month) > a versatile resident in a station others could take > a unit short
-of residents for its daily schedule > the busiest resident's shift count > a resident at the same station again and again.
+rotation's residents out of the daily schedule for on-call the same day > a "prefer not" day > few shifts in the
+stations preferred for a resident this month > a resident's shifts close together (rather than spread over the month) >
+a versatile resident in a station others could take > a unit short of residents for its daily schedule > the busiest
+resident's shift count > a resident at the same station again and again.
 
 A "turns" station's day still to give (SolverSlot.turn_unit_ids) goes to whichever of its turn units the balance
 picks, after the priority unit's residents' wants. The phases up to the turn units' balance are solved for the whole
@@ -51,8 +52,9 @@ class Phase(IntEnum):
     TOTALS = 4
     ROTATIONS = 5  # each day's residents out of the daily schedule for on-call spread over the rotations
     PREFER_NOT = 6  # a resident's "prefer not" days avoided
-    SPREAD = 7  # each resident's shifts spread over the month
-    REST = 8  # versatile residents saved for their stations, then daily staffing, fewer shifts and station variety
+    PREFERRED_STATIONS = 7  # residents in the stations preferred for them this month
+    SPREAD = 8  # each resident's shifts spread over the month
+    REST = 9  # versatile residents saved for their stations, then daily staffing, fewer shifts and station variety
 
 
 # Solved for the whole division; the others, each about a unit's own residents, unit by unit.
@@ -61,7 +63,7 @@ DIVISION_PHASES = frozenset({Phase.REQUIRED, Phase.TURN_UNITS})
 # A phase's share of the time left: the first decides the most, and the later ones start from its schedule.
 PHASE_TIME_SHARE = {
     Phase.REQUIRED: 4, Phase.TURN_UNITS: 1, Phase.TURNS: 1, Phase.WEEKENDS: 1, Phase.TOTALS: 1, Phase.ROTATIONS: 1,
-    Phase.PREFER_NOT: 1, Phase.SPREAD: 2, Phase.REST: 1,
+    Phase.PREFER_NOT: 1, Phase.PREFERRED_STATIONS: 1, Phase.SPREAD: 2, Phase.REST: 1,
 }
 
 
@@ -127,6 +129,8 @@ class SolverResident:
     # 2 = want, 1 = prefer, -1 = prefer not, -2 = can't; a missing day is "can".
     preferences: dict[date, int]
     previous_weekend_shifts: int = 0
+    # Of the eligible stations, those they're best given this month.
+    preferred_station_ids: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -322,6 +326,9 @@ class OnCallModel:
                     by_turn_unit.setdefault(resident.unit_id, []).append(var)
                 if self.preference(resident, slot.date) == PREFER_NOT:
                     self.penalize(Phase.PREFER_NOT, var)
+                if slot.station_id in resident.preferred_station_ids:
+                    # A gain, not a cost on the other stations: those would give a resident with preferences fewer shifts.
+                    self.penalize(Phase.PREFERRED_STATIONS, -var)
             shortage = self.model.NewIntVar(0, slot.required, f"unfilled_{index}")
             self.model.Add(sum(taken) + shortage == slot.required)
             self.penalize(Phase.REQUIRED, UNFILLED_SLOT_WEIGHT * shortage)
@@ -599,7 +606,10 @@ class OnCallModel:
         }
 
         deadline = time.monotonic() + self.data.time_limit_seconds
-        phases = self.phases
+        # With no preferred station to give, its phase would only take the others' time.
+        phases = tuple(
+            phase for phase in self.phases if phase != Phase.PREFERRED_STATIONS or self.objectives[phase]
+        )
         best: Optional[cp_model.CpSolver] = None
         is_optimal = True
         skipped: list[Phase] = []
