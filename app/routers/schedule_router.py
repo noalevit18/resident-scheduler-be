@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 from uuid import UUID
@@ -11,6 +13,7 @@ from app.repositories.schedule_repository import ScheduleVersionConflictError
 from app.dependencies import get_schedule_privacy_service, get_schedule_service, get_authorization_service
 from app.context import bind_current_user
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/schedule", tags=["schedule"])
 
 
@@ -55,6 +58,7 @@ def update_schedule(
     except ScheduleVersionConflictError as e:
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"error": e.code, "message": e.message})
     except ScheduleValidationError as e:
+        logger.warning("Schedule save refused (unit_id=%s, month=%s): %s: %s", unit_id, month, e.code, e.message)
         return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
 
 

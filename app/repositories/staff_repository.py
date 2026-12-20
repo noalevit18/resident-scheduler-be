@@ -3,7 +3,7 @@ from typing import Iterable, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models.models import (
-    ExternalOnCallPhysician, OnCallStation, OnCallStationMapping, StaffMember, StaffRotation, StaffType, Station, Unit,
+    ExternalOnCallPhysician, OnCallStation, OnCallStationMapping, StaffMember, StaffRotation, StaffType, Station, Unit, UnitMode,
 )
 from app.repositories.on_call_shift_repository import OnCallShiftRepository
 from app.schemas.schemas import StaffCreate
@@ -105,6 +105,24 @@ class StaffRepository:
         if not ids:
             return set()
         return self._rotational_member_ids(unit_id, month, ids)
+
+    def get_nurturing_unit_resident_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
+        """Which of `ids` are residents active in `month` of a nurturing unit of nurtured unit `unit_id`: the
+        division's other active residents units that aren't nurtured. Empty when `unit_id` isn't nurtured."""
+        if not ids:
+            return set()
+        unit = self.db.query(Unit.division_id, Unit.is_nurtured).filter(Unit.id == unit_id).first()
+        if not unit or not unit.is_nurtured:
+            return set()
+        nurturing_unit_ids = select(Unit.id).where(
+            Unit.division_id == unit.division_id, Unit.id != unit_id, Unit.active.is_(True),
+            Unit.is_nurtured.is_(False), Unit.mode == UnitMode.RESIDENTS,
+        )
+        residents = self.db.query(StaffMember).filter(
+            StaffMember.id.in_(ids), StaffMember.staff_type == StaffType.RESIDENT,
+            StaffMember.unit_id.in_(nurturing_unit_ids),
+        )
+        return {member.id for member in residents if is_active_in_month(member.active_since, member.archived_since, month)}
 
     def get_rotational_resident_by_user_id(self, user_id: UUID, unit_id: UUID, month: str) -> Optional[StaffMember]:
         """The user's resident record in another unit that rotates into nurtured unit `unit_id` in `month`, if any."""

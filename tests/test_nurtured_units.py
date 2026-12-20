@@ -20,6 +20,7 @@ from app.services.staff_service import StaffService
 ICU = uuid4()
 MONTH = "2099-01"
 OWN, ROTATING, ON_CALL, STRANGER = uuid4(), uuid4(), uuid4(), uuid4()
+NURTURING_RESIDENT = uuid4()
 PHYSICIAN, ARCHIVED_PHYSICIAN, OTHER_UNIT_PHYSICIAN, ATTACHED_PHYSICIAN = uuid4(), uuid4(), uuid4(), uuid4()
 
 
@@ -90,6 +91,9 @@ class FakeStaffRepository:
     def get_attached_on_call_resident_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
         return set(ids) & {ROTATING, ON_CALL} if month == MONTH else set()
 
+    def get_nurturing_unit_resident_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
+        return set(ids) & {NURTURING_RESIDENT}
+
 
 def _staff_service() -> StaffService:
     return StaffService(FakeStaffRepository(), SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
@@ -114,6 +118,12 @@ def test_schedule_member_ids_add_the_attached_on_call_residents_of_the_month() -
     ids = [OWN, ROTATING, ON_CALL, STRANGER]
     assert service.get_schedule_member_ids(ids, ICU, MONTH) == {OWN, ROTATING, ON_CALL}
     assert service.get_schedule_member_ids(ids, ICU, "2099-02") == {OWN}
+
+
+def test_schedule_member_ids_add_the_nurturing_units_residents_placed_by_hand() -> None:
+    """A resident of a nurturing unit who neither rotates in nor is on call here can still be placed by an admin."""
+    service = _staff_service()
+    assert service.get_schedule_member_ids([NURTURING_RESIDENT, STRANGER], ICU, MONTH) == {NURTURING_RESIDENT}
 
 
 def test_staff_on_call_in_stations_reads_the_rows_station_maps() -> None:

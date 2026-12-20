@@ -97,10 +97,13 @@ class StaffService:
     def get_schedule_member_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
         """Which of `ids` the unit's schedule may hold in `month`: its members
         (get_unit_member_ids) and, in a nurtured unit, the residents on call
-        that month in an on-call station attached to it."""
+        that month in an on-call station attached to it and any active resident
+        of its nurturing units (an admin may place them by hand)."""
         member_ids = self.get_unit_member_ids(ids, unit_id, month)
         others = [i for i in ids if i not in member_ids]
-        return member_ids | self.repository.get_attached_on_call_resident_ids(others, unit_id, month)
+        attached = self.repository.get_attached_on_call_resident_ids(others, unit_id, month)
+        others = [i for i in others if i not in attached]
+        return member_ids | attached | self.repository.get_nurturing_unit_resident_ids(others, unit_id, month)
 
     def is_logged_in_user_a_staff_member(self, unit_id: UUID, current_user: dict):
         """The logged-in user's resident record in the unit (only residents submit on-call constraints)."""
