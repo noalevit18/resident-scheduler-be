@@ -511,6 +511,7 @@ class FakeVersion:
     active_on_half_day: bool = False
     optional: bool = False
     is_secondary: bool = False
+    pull_from_units: bool = False
     min_staff_members: Optional[int] = 2
     min_staff_on_half_day: Optional[int] = 1
     min_staff_on_sabbatical: Optional[int] = None

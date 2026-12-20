@@ -3,9 +3,10 @@ from datetime import date, datetime, timezone
 from typing import Iterable, Optional
 from uuid import UUID
 
+from sqlalchemy import Row, select
 from sqlalchemy.orm import Session
 
-from app.models.models import OnCallStationMapping, ScheduleVersionStation, Station, StationVersion
+from app.models.models import OnCallStationMapping, ScheduleVersionStation, Station, StationVersion, Unit
 
 # effective_from of versions that predate effective dates (migrated data).
 EPOCH = date(1970, 1, 1)
@@ -55,6 +56,28 @@ class StationRepository:
         if not include_deleted:
             query = query.filter(Station.is_deleted.is_(False))
         return {row.id: row for row in query.all()}
+
+    def get_related_stations(self, unit_id: UUID) -> list[Row]:
+        """(id, name, unit_id, unit_name) of the division's other active units' stations that send their residents to
+        the unit, by unit and display order."""
+        return list(
+            self.db.query(Station.id, Station.name, Station.unit_id, Unit.name.label("unit_name"))
+            .join(Unit, Unit.id == Station.unit_id)
+            .filter(
+                Station.related_unit_id == unit_id, Station.unit_id != unit_id, Station.is_deleted.is_(False),
+                Unit.active.is_(True),
+                Unit.division_id == select(Unit.division_id).where(Unit.id == unit_id).scalar_subquery(),
+            )
+            .order_by(Unit.name, Station.display_order.asc().nulls_last(), Station.id)
+            .all()
+        )
+
+    def get_unit_ids(self, station_ids: list[int]) -> dict[int, UUID]:
+        """{station_id: its unit's id}, soft-deleted stations included."""
+        if not station_ids:
+            return {}
+        rows = self.db.query(Station.id, Station.unit_id).filter(Station.id.in_(station_ids)).all()
+        return {row.id: row.unit_id for row in rows}
 
     def add_station(self, unit_id: UUID, data: dict) -> Station:
         station = Station(unit_id=unit_id, **data)

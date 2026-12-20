@@ -4,13 +4,18 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 from uuid import UUID
 
-from app.schemas.schemas import MonthlyScheduleUpdate, MonthlyScheduleResponse, ScheduleHistoryResponse
+from app.schemas.schemas import (
+    MonthlyScheduleResponse, MonthlyScheduleUpdate, PulledAssignmentsResponse, ScheduleHistoryResponse,
+)
 from app.services.schedule_service import ScheduleService, ScheduleValidationError
 from app.services.authorization_service import AuthorizationService
 from app.services.schedule_privacy_service import SchedulePrivacyService
+from app.services.schedule_pull_service import SchedulePullService
 from app.repositories.on_call_shift_repository import MONTH_PATTERN
 from app.repositories.schedule_repository import ScheduleVersionConflictError
-from app.dependencies import get_schedule_privacy_service, get_schedule_service, get_authorization_service
+from app.dependencies import (
+    get_authorization_service, get_schedule_privacy_service, get_schedule_pull_service, get_schedule_service,
+)
 from app.context import bind_current_user
 
 logger = logging.getLogger(__name__)
@@ -60,6 +65,22 @@ def update_schedule(
     except ScheduleValidationError as e:
         logger.warning("Schedule save refused (unit_id=%s, month=%s): %s: %s", unit_id, month, e.code, e.message)
         return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
+
+
+@router.get("/pulled", response_model=PulledAssignmentsResponse)
+def get_pulled_assignments(
+    unit_id: UUID, month: str,
+    service: SchedulePullService = Depends(get_schedule_pull_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """Who the connected units' published schedules send to the unit's stations that pull from them. Used when the
+    schedule is generated, so for the unit's admins only."""
+    _validate_month(month)
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
+    return service.get_pulled_assignments(unit_id, month)
 
 
 @router.get("/history", response_model=list[ScheduleHistoryResponse])

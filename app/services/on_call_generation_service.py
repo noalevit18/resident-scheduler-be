@@ -116,7 +116,8 @@ def daily_minimum(version: StationVersion, day: date, special_types: dict[date, 
 def required_daily_staff(
     versions_by_station: dict[int, list[StationVersion]], days: list[date], special_types: dict[date, SpecialDateType],
 ) -> dict[date, int]:
-    """The residents a unit's mandatory stations need each day, by their configuration."""
+    """The residents a unit's mandatory stations need each day, by their configuration. A station pulled from other
+    units needs none of the unit's own."""
     required: dict[date, int] = {}
     for day in days:
         total = 0
@@ -124,7 +125,7 @@ def required_daily_staff(
             version = version_in_effect(versions, day)
             if (
                 version and version.assignee_type == StationAssigneeType.RESIDENT
-                and not version.optional and not version.is_secondary
+                and not version.optional and not version.is_secondary and not version.pull_from_units
                 and is_version_active_on_date(version, day, special_types)
             ):
                 total += daily_minimum(version, day, special_types)

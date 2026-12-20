@@ -200,7 +200,7 @@ def test_only_residents_stations_are_generated_by_default(assignee_type: Station
 
 @pytest.mark.parametrize("rule", [
     {"is_default": True}, {"is_secondary": True}, {"certification_id": 3}, {"prefer_day_before_on_call": True},
-    {"on_call_station_ids": [1]},
+    {"on_call_station_ids": [1]}, {"related_unit_id": UNIT}, {"pull_from_units": True},
 ])
 def test_generation_rules_are_only_for_residents_stations(rule: dict) -> None:
     validate_type(assignee_type=StationAssigneeType.RESIDENT, **rule)
@@ -223,6 +223,7 @@ def test_on_call_generation_needs_no_residents_for_other_stations() -> None:
     def version(assignee_type: StationAssigneeType) -> SimpleNamespace:
         return SimpleNamespace(
             id=1, version=1, effective_from=date(2026, 1, 1), is_retired=False, optional=False, is_secondary=False,
+            pull_from_units=False,
             min_staff_members=2, min_staff_on_half_day=None, min_staff_on_sabbatical=None, active_days=[0, 1, 2, 3, 4],
             recurrence_type=RecurrenceType.WEEKLY, recurrence_interval=None, recurrence_base_date=None,
             active_on_sabbatical=False, active_on_half_day=False, assignee_type=assignee_type,
