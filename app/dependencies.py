@@ -54,6 +54,7 @@ from app.services.unit_service import UnitService
 from app.services.division_service import DivisionService
 from app.services.schedule_service import ScheduleService
 from app.services.schedule_privacy_service import SchedulePrivacyService
+from app.services.schedule_pull_service import SchedulePullService
 from app.services.user_service import UserService
 from app.services.user_access_service import UserAccessService
 from app.services.metadata_service import MetadataService
@@ -215,6 +216,10 @@ def get_station_service(
     unit_service: UnitService = Depends(get_unit_service),
     additional_type_service: AdditionalStaffTypeService = Depends(get_additional_staff_type_service),
 ): return StationService(repo, on_call_station_service, unit_service, additional_type_service)
+def get_schedule_pull_service(
+    repo: ScheduleRepository = Depends(get_schedule_repository),
+    station_service: StationService = Depends(get_station_service),
+): return SchedulePullService(repo, station_service)
 def get_schedule_service(
     repo: ScheduleRepository = Depends(get_schedule_repository),
     station_service: StationService = Depends(get_station_service),

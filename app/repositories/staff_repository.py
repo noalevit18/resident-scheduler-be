@@ -1,9 +1,10 @@
 from typing import Iterable, Optional
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 from app.models.models import (
-    ExternalOnCallPhysician, OnCallStation, OnCallStationMapping, StaffMember, StaffRotation, StaffType, Station, Unit, UnitMode,
+    ExternalOnCallPhysician, OnCallStation, OnCallStationMapping, ScheduleAssignment, ScheduleStation, ScheduleVersion,
+    StaffMember, StaffRotation, StaffType, Station, StationVersion, Unit, UnitMode,
 )
 from app.repositories.on_call_shift_repository import OnCallShiftRepository
 from app.schemas.schemas import StaffCreate
@@ -222,6 +223,45 @@ class StaffRepository:
         if not ids:
             return set()
         return set(ids) & self._attached_on_call_member_ids(unit_id, month)
+
+    def _pulled_member_ids(self, unit_id: UUID, month: str) -> set[UUID]:
+        """The other units' staff members nurtured unit `unit_id`'s stations may hold in `month` by pulling them: those
+        in a connected station in any published schedule of the month, and those the unit's own schedules already pulled
+        (their unit may have changed or unpublished its schedule since)."""
+        rows = (
+            self.db.query(StationVersion.station_id, StationVersion.pulled_station_ids)
+            .join(Station, Station.id == StationVersion.station_id)
+            .filter(Station.unit_id == unit_id, StationVersion.pull_from_units.is_(True))
+            .all()
+        )
+        if not rows:
+            return set()
+        pulling_ids = {row.station_id for row in rows}
+        connected_ids = {station_id for row in rows for station_id in row.pulled_station_ids}
+        assigned = (
+            self.db.query(ScheduleAssignment.staff_member_id)
+            .join(ScheduleStation, ScheduleStation.id == ScheduleAssignment.schedule_station_id)
+            .join(ScheduleVersion, ScheduleVersion.id == ScheduleStation.schedule_version_id)
+            .join(StaffMember, StaffMember.id == ScheduleAssignment.staff_member_id)
+            .filter(
+                ScheduleVersion.month == month, StaffMember.unit_id != unit_id,
+                or_(
+                    and_(ScheduleStation.station_id.in_(connected_ids), ScheduleVersion.is_published.is_(True)),
+                    ScheduleStation.station_id.in_(pulling_ids),
+                ),
+            )
+            .distinct()
+            .all()
+        )
+        return {row.staff_member_id for row in assigned}
+
+    def get_pulled_members(self, unit_id: UUID, month: str) -> list[StaffMember]:
+        ids = self._pulled_member_ids(unit_id, month)
+        return self.get_by_ids(ids) if ids else []
+
+    def get_pulled_member_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
+        """Which of `ids` nurtured unit `unit_id`'s stations may hold in `month` by pulling them from their unit."""
+        return set(ids) & self._pulled_member_ids(unit_id, month) if ids else set()
 
     def get_by_user_id(self, user_id: UUID, unit_id: UUID) -> list[StaffMember]:
         """The unit's staff records linked to the user, of any staff type: one moved between residents and

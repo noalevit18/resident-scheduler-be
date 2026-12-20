@@ -36,6 +36,9 @@ class UnitService:
         """Whether each of the division's units is nurtured."""
         return self.repository.get_nurtured_by_unit(division_id)
 
+    def get_active_nurtured_unit_ids(self, division_id: UUID) -> set[UUID]:
+        return self.repository.get_active_nurtured_unit_ids(division_id)
+
     def get_private_schedule_units(self, division_id: UUID) -> dict[UUID, set[UUID]]:
         """The division's units in privacy mode -> the units permitted to view their daily schedule."""
         return self.repository.get_private_schedule_units(division_id)

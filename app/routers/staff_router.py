@@ -31,6 +31,22 @@ def get_staff_members(
     authz.authorize_division_view(user, unit_id)
     return service.get_all_members(unit_id, month)
 
+
+# Like "/residentUnits", declared before "/{member_id}", which would otherwise take "pulled" as a member id.
+@router.get("/pulled", response_model=list[StaffResponse])
+def get_pulled_staff_members(
+    unit_id: UUID,
+    month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    service: StaffService = Depends(get_staff_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The other units' staff members a nurtured unit's stations may pull in `month` (each keeps its home unit_id)."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_division_view(user, unit_id)
+    return service.get_pulled_members(unit_id, month)
+
+
 # Declared before "/{member_id}", which would otherwise take "residentUnits" as a member id.
 @router.get("/residentUnits", response_model=dict[UUID, list[StaffResponse]])
 def get_resident_units_staff_members(

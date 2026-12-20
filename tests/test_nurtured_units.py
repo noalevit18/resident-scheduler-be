@@ -88,6 +88,9 @@ class FakeStaffRepository:
     def get_attached_on_call_residents(self, unit_id: UUID, month: str) -> list[Any]:
         return [SimpleNamespace(id=ROTATING), SimpleNamespace(id=ON_CALL)] if month == MONTH else []
 
+    def get_pulled_member_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
+        return set()
+
     def get_attached_on_call_resident_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
         return set(ids) & {ROTATING, ON_CALL} if month == MONTH else set()
 
