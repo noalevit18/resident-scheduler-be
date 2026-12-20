@@ -24,6 +24,9 @@ class OnCallSchedulingVersionRepository:
     def division_of(self, unit_id: UUID) -> Optional[UUID]:
         return self.db.query(Unit.division_id).filter(Unit.id == unit_id).scalar()
 
+    def is_nurtured(self, unit_id: UUID) -> bool:
+        return bool(self.db.query(Unit.is_nurtured).filter(Unit.id == unit_id).scalar())
+
     def unit_name(self, unit_id: UUID) -> Optional[str]:
         return self.db.query(Unit.name).filter(Unit.id == unit_id).scalar()
 

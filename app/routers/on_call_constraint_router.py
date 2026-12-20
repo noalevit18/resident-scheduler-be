@@ -7,7 +7,9 @@ from fastapi.responses import JSONResponse
 from app.models.models import ConstraintTypeScope, SubmissionScope
 from app.schemas.schemas import (
     ConstraintTypeResponse,
+    ConstraintUserComments,
     MemberMonthlyOnCallSubmissionUpdate,
+    OnCallSubmissionCommentsUpdate,
     OnCallSubmissionResponse,
     OnCallSubmissionStatusResponse,
     OnCallSubmissionWindowResponse,
@@ -27,6 +29,8 @@ from app.services.staff_member_submission_metadata_service import (
 )
 from app.services.authorization_service import AuthorizationError, AuthorizationService
 from app.services.unit_service import UnitService
+from app.services.on_call_settings_service import OnCallSettingsService
+from app.routers.on_call_router import authorize_unit_on_call_write
 from app.repositories.constraint_repository import MONTH_PATTERN, VersionConflictError
 from app.dependencies import (
     get_on_call_constraint_service,
@@ -34,6 +38,7 @@ from app.dependencies import (
     get_constraint_type_service,
     get_staff_member_submission_metadata_service,
     get_authorization_service,
+    get_on_call_settings_service,
     get_unit_service,
 )
 from app.context import bind_current_user
@@ -276,6 +281,26 @@ def update_member_on_call_submission(
         return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"error": e.code, "message": e.message})
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.put("/submissions/comments", response_model=ConstraintUserComments)
+def update_on_call_submission_comments(
+    unit_id: UUID, month: str, data: OnCallSubmissionCommentsUpdate,
+    service: OnCallSubmissionService = Depends(get_on_call_submission_service),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    unit_service: UnitService = Depends(get_unit_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """An admin's edit of a submitter's comments and preferred number of shifts — for whoever may edit the unit's
+    on-call roster."""
+    _validate_month(month)
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
+    try:
+        return service.update_comments(unit_id, month, data)
+    except ValueError as e:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"error": "submitter_not_found", "message": str(e)})
 
 
 @router.get("/submissions/status", response_model=list[OnCallSubmissionStatusResponse])

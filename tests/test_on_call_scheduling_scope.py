@@ -28,8 +28,8 @@ from app.services.on_call_scheduling_service import OnCallSchedulingService
 
 MONTH = "2099-01"
 ACCOUNT, DIVISION, OTHER_DIVISION = uuid4(), uuid4(), uuid4()
-UNIT, SIBLING, FOREIGN = uuid4(), uuid4(), uuid4()
-DIVISION_OF = {UNIT: DIVISION, SIBLING: DIVISION, FOREIGN: OTHER_DIVISION}
+UNIT, SIBLING, FOREIGN, NURTURED = uuid4(), uuid4(), uuid4(), uuid4()
+DIVISION_OF = {UNIT: DIVISION, SIBLING: DIVISION, FOREIGN: OTHER_DIVISION, NURTURED: DIVISION}
 ROSTER, DAY_STATIONS = OnCallVersionKind.ROSTER, OnCallVersionKind.DAY_STATIONS
 
 
@@ -53,6 +53,9 @@ class FakeVersions:
 
     def division_of(self, unit_id: UUID) -> Optional[UUID]:
         return DIVISION_OF.get(unit_id)
+
+    def is_nurtured(self, unit_id: UUID) -> bool:
+        return unit_id == NURTURED
 
     def get_history(self, division_id: UUID, month: str) -> list[SimpleNamespace]:
         return self.rows
@@ -147,7 +150,8 @@ class Api:
         self.versions, self.shifts, self.entities = FakeVersions(), FakeShifts(), FakeEntities()
         settings = FakeSettings(scope)
         units = SimpleNamespace(get_unit_details=lambda unit_id: (
-            {"division_id": DIVISION_OF[unit_id], "account_id": ACCOUNT} if unit_id in DIVISION_OF else None
+            {"division_id": DIVISION_OF[unit_id], "account_id": ACCOUNT, "is_nurtured": unit_id == NURTURED}
+            if unit_id in DIVISION_OF else None
         ))
         divisions = SimpleNamespace(get_division_details=lambda division_id: {"account_id": ACCOUNT})
         user = SimpleNamespace(id=uuid4(), role=role, unit_id=UNIT, division_id=DIVISION if role == UserRole.division_admin else None)
@@ -445,3 +449,25 @@ def test_unit_admin_saves_the_other_settings(extra: dict) -> None:
     response = Api("unit").request("PUT", "/generalSettings", json={"shiftLengthHours": 26, **extra})
     assert response.status_code == 200
     assert response.json() == {"shift_length_hours": 26, "scheduling_scope": "unit", "units_can_view_each_other": True}
+
+
+# --- Nurtured units, staffed by the division's residents ---
+
+@pytest.mark.parametrize("is_published", [False, True])
+def test_unit_admin_saves_a_nurtured_units_roster_per_unit(is_published: bool) -> None:
+    api = Api("unit")
+    response = api.save(rosters=[_part(UNIT), _part(NURTURED)], isPublished=is_published)
+    assert response.status_code == 200, response.json()
+    assert set(api.entities.written) == {UNIT, NURTURED}
+
+
+def test_unit_admin_still_saves_no_other_plain_units_roster_beside_a_nurtured_one() -> None:
+    response = Api("unit").save(rosters=[_part(NURTURED), _part(SIBLING)])
+    assert response.status_code == 400
+    assert response.json()["error"] == "on_call_unit_scope"
+
+
+def test_unit_admin_publishes_a_nurtured_units_roster_per_unit() -> None:
+    api = Api("unit")
+    assert api.request("POST", "/history/1/publish", unit_id=NURTURED).status_code == 404  # past authorization
+    assert api.request("POST", "/history/1/publish", unit_id=SIBLING).status_code == 403

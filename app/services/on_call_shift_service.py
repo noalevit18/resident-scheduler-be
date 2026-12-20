@@ -5,7 +5,7 @@ from uuid import UUID
 from app.models.models import OnCallSchedulingVersion, OnCallShift, OnCallVersionKind
 from app.repositories.on_call_scheduling_version_repository import OnCallSchedulingVersionRepository
 from app.repositories.on_call_shift_repository import OnCallShiftRepository
-from app.services.external_on_call_physician_service import ExternalOnCallPhysicianService
+from app.services.external_on_call_physician_service import ExternalOnCallPhysicianService, is_active_in_month
 from app.services.on_call_station_service import OnCallStationService
 from app.services.staff_service import StaffService
 from app.schemas.schemas import (
@@ -43,18 +43,34 @@ class OnCallShiftService:
         self.external_physician_service = external_physician_service
         self.version_repository = version_repository
 
-    def _to_response(self, row: OnCallShift) -> OnCallShiftResponse:
+    def _inactive_ids(self, unit_id: UUID, month: str, rows: list[OnCallShift]) -> set[str]:
+        """The on-call residents in the rows not active in `month` — archived by then (or not active yet), whatever
+        their type: their shifts aren't shown, and the next save of the roster drops them."""
+        ids = {UUID(key) for row in rows for key in (row.station_assignments or {})}
+        inactive = self.staff_service.get_inactive_ids(ids, month)
+        physicians = self.external_physician_service.get_by_ids(list(ids - inactive), unit_id)
+        inactive |= {physician_id for physician_id, physician in physicians.items() if not is_active_in_month(physician, month)}
+        return {str(member_id) for member_id in inactive}
+
+    def _to_response(self, row: OnCallShift, hidden_ids: frozenset[str] = frozenset()) -> OnCallShiftResponse:
+        assignments = row.station_assignments or {}
+        if hidden_ids:
+            assignments = {key: station for key, station in assignments.items() if key not in hidden_ids}
         return OnCallShiftResponse(
             id=row.id, division_id=row.division_id, unit_id=row.unit_id, date=row.date,
-            station_assignments=row.station_assignments, submitted_assignments=row.submitted_assignments,
+            station_assignments=assignments, submitted_assignments=row.submitted_assignments,
             version=row.version,
             created_at=row.created_at, created_by=row.created_by,
         )
 
-    def _to_monthly_response(self, rows: list[OnCallShift], status_row) -> MonthlyOnCallShiftsResponse:
-        """`status_row` is the month's latest version, or the latest published one when only that is asked for."""
+    def _to_monthly_response(
+        self, unit_id: UUID, month: str, rows: list[OnCallShift], status_row,
+    ) -> MonthlyOnCallShiftsResponse:
+        """`status_row` is the month's latest version, or the latest published one when only that is asked for. The
+        shifts of residents no longer active that month (archived) are left out."""
+        hidden_ids = frozenset(self._inactive_ids(unit_id, month, rows))
         return MonthlyOnCallShiftsResponse(
-            shifts=[self._to_response(r) for r in rows],
+            shifts=[self._to_response(r, hidden_ids) for r in rows],
             version=status_row.version if status_row else 0,
             is_published=status_row.is_published if status_row else False,
             published_at=status_row.published_at if status_row else None,
@@ -78,13 +94,13 @@ class OnCallShiftService:
             rows = self.repository.get_by_version(unit_id, month, resolved) if resolved else []
         else:
             rows = self.repository.get_by_month(unit_id, month)
-        return self._to_monthly_response(rows, status_row)
+        return self._to_monthly_response(unit_id, month, rows, status_row)
 
     def get_published_monthly(self, unit_id: UUID, month: str) -> MonthlyOnCallShiftsResponse:
         """The unit's latest published roster, even when a newer draft was saved; empty when none is published."""
         version_row = self.repository.get_latest_published(unit_id, month)
         rows = self.repository.get_by_version(unit_id, month, version_row.version) if version_row else []
-        return self._to_monthly_response(rows, version_row)
+        return self._to_monthly_response(unit_id, month, rows, version_row)
 
     def get_version_history(self, unit_id: UUID, month: str) -> list[OnCallShiftHistoryResponse]:
         return [self._to_history_response(version_row) for version_row in self.repository.get_version_history(unit_id, month)]
@@ -156,5 +172,5 @@ class OnCallShiftService:
             len(rows), unit_id, month, get_current_user_label(),
         )
         status_row = self.repository.get_version_status(unit_id, month)
-        return self._to_monthly_response(rows, status_row)
+        return self._to_monthly_response(unit_id, month, rows, status_row)
 

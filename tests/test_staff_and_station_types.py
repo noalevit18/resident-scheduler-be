@@ -12,6 +12,7 @@ from sqlalchemy.dialects import postgresql
 from app.context import bind_current_user
 from app.dependencies import get_authorization_service, get_schedule_service, get_staff_service
 from app.models.models import RecurrenceType, StaffMember, StaffType, Station, StationAssigneeType
+from app.schemas.schemas import StationAssigneeType as ApiStationAssigneeType
 from app.routers import staff_router
 from app.schemas.schemas import (
     ScheduleAssignmentEntry, ScheduleDayEntry, ScheduleStationEntry, StaffCreate, StaffResponse, StaffUpdate,
@@ -54,11 +55,6 @@ class FakeStaffRepository:
             setattr(self.members[member_id], key, value)
         return self.members[member_id]
 
-    def move(
-        self, source: StaffMember, staff_type: StaffType, month: str, additional_staff_type_id: Optional[int] = None,
-    ) -> StaffMember:
-        source.archived_since = month
-        return member(staff_type, name=source.name, active_since=month, additional_staff_type_id=additional_staff_type_id)
 
 
 def staff_service(*members: StaffMember) -> StaffService:
@@ -95,23 +91,6 @@ def test_an_update_changes_the_type_only_among_non_residents() -> None:
         service.update_member(resident.id, UNIT, update)
     with pytest.raises(StaffTypeError):
         service.update_member(intern.id, UNIT, {"staff_type": None})
-
-
-def test_moving_a_resident_keeps_their_earlier_months() -> None:
-    resident = member()
-    moved = staff_service(resident).move_member(resident.id, UNIT, StaffType.ADDITIONAL, "2026-12")
-    assert (resident.staff_type, resident.archived_since) == (StaffType.RESIDENT, "2026-12")
-    assert (moved.name, moved.staff_type, moved.active_since) == ("Dana", StaffType.ADDITIONAL, "2026-12")
-
-
-@pytest.mark.parametrize("source, target", [
-    (member(), StaffType.RESIDENT),
-    (member(StaffType.INTERN), StaffType.ADDITIONAL),
-    (member(archived_since="2026-11"), StaffType.ADDITIONAL),
-])
-def test_moves_that_change_nothing_or_revive_archived_staff_are_refused(source: StaffMember, target: StaffType) -> None:
-    with pytest.raises(StaffTypeError):
-        staff_service(source).move_member(source.id, UNIT, target, "2026-12")
 
 
 class FakeAuthz:
@@ -186,26 +165,13 @@ def test_a_refused_restore_returns_its_error_code() -> None:
     assert (response.status_code, response.json()["error"], removed) == (400, "staff_member_already_active", [])
 
 
-def test_move_route() -> None:
-    resident = member()
-    moved = member(StaffType.ADDITIONAL, created_at=datetime.now(timezone.utc))
-    service = staff_service(resident)
-    service.repository.move = lambda *_: moved  # type: ignore[method-assign]
-    client, removed = staff_client(service)
-    url, params = f"/staff/{resident.id}/move", {"unit_id": str(UNIT)}
-    response = client.post(url, params=params, json={"staffType": "additional", "month": "2026-12"})
-    assert (response.status_code, response.json()["staff_type"]) == (200, "additional")
-    assert removed == [(resident.id, "2026-12")]
-    assert client.post(url, params=params, json={"staffType": "additional", "month": "12-2026"}).status_code == 422
-    assert client.post(url, params=params, json={"staffType": "resident", "month": "2026-12"}).status_code == 400
-    assert client.post(f"/staff/{uuid4()}/move", params=params, json={"staffType": "additional", "month": "2026-12"}).status_code == 404
-
-
 # --- Stations ---
 
-def validate_type(**config: Any) -> None:
-    StationService(None, None, None, NURSES_ONLY)._validate_assignee_type(  # type: ignore[arg-type]
-        {field: None for field in VERSIONED_STATION_FIELDS} | config, config.pop("on_call_station_ids", []),
+def validate_type(is_nurtured: bool = False, current_type: Optional[str] = None, **config: Any) -> None:
+    units = SimpleNamespace(get_unit_details=lambda unit_id: {"is_nurtured": is_nurtured})
+    StationService(None, None, units, NURSES_ONLY)._validate_assignee_type(  # type: ignore[arg-type]
+        UNIT, {field: None for field in VERSIONED_STATION_FIELDS} | config, config.pop("on_call_station_ids", []),
+        current_type,
     )
 
 
@@ -373,3 +339,78 @@ def test_additional_staff_can_be_connected_to_a_user() -> None:
     user_id = uuid4()
     created = StaffCreate.model_validate({"name": "Dana", "unitId": str(UNIT), "staffType": "additional", "userId": str(user_id)})
     assert (created.staff_type, created.user_id) == (StaffType.ADDITIONAL, user_id)
+
+
+# --- Extra kinds of staff in a station ---
+
+def validate_extra(extra: list[dict], current: Optional[list] = None, is_nurtured: bool = False, **config: Any) -> None:
+    units = SimpleNamespace(get_unit_details=lambda unit_id: {"is_nurtured": is_nurtured})
+    StationService(None, None, units, NURSES_ONLY)._validate_extra_assignee_types(  # type: ignore[arg-type]
+        UNIT, {"assignee_type": StationAssigneeType.RESIDENT, "additional_staff_type_id": None, **config,
+               "extra_assignee_types": extra}, current,
+    )
+
+
+def test_a_residents_station_may_also_be_staffed_by_other_kinds_of_staff() -> None:
+    assert "extra_assignee_types" in VERSIONED_STATION_FIELDS
+    sent = StationCreate.model_validate({
+        "unitId": str(UNIT), "name": "Ward", "extraAssigneeTypes": [
+            {"type": "additional"}, {"type": "additional", "additionalStaffTypeId": NURSE},
+        ],
+    })
+    extra = sent.model_dump(mode="json")["extra_assignee_types"]
+    assert extra == [
+        {"type": "additional", "additional_staff_type_id": None},
+        {"type": "additional", "additional_staff_type_id": NURSE},
+    ]
+    validate_extra(extra)
+    # Residents' rules stay with a residents' station that also takes others.
+    validate_type(assignee_type=StationAssigneeType.RESIDENT, on_call_station_ids=[1], extra_assignee_types=extra)
+    assert StationCreate.model_validate({"unitId": str(UNIT), "name": "Ward"}).extra_assignee_types == []
+
+
+@pytest.mark.parametrize("extra, config, code", [
+    ([{"type": "resident"}], {"assignee_type": StationAssigneeType.ADDITIONAL}, "extra_assignee_type_resident"),
+    ([{"type": "intern"}, {"type": "intern"}], {}, "extra_assignee_type_duplicate"),
+    ([{"type": "intern"}], {"assignee_type": StationAssigneeType.INTERN}, "extra_assignee_type_duplicate"),
+    ([{"type": "intern", "additional_staff_type_id": NURSE}], {}, "additional_staff_type_not_allowed"),
+    ([{"type": "additional", "additional_staff_type_id": 99}], {}, "additional_staff_type_not_found"),
+])
+def test_extra_kinds_of_staff_are_checked(extra: list[dict], config: dict, code: str) -> None:
+    with pytest.raises(StationValidationError) as error:
+        validate_extra(extra, **config)
+    assert error.value.code == code
+
+
+def test_a_deleted_unit_type_may_stay_among_a_stations_extra_kinds() -> None:
+    gone = [{"type": "additional", "additional_staff_type_id": 99}]
+    validate_extra(gone, current=gone)
+
+
+def test_a_nurtured_units_station_may_also_take_its_external_physicians() -> None:
+    validate_extra([{"type": "external"}], is_nurtured=True)
+    with pytest.raises(StationValidationError) as error:
+        validate_extra([{"type": "external"}])
+    assert error.value.code == "external_assignee_type_not_supported"
+    # Kept on a station that already takes them.
+    validate_extra([{"type": "external"}], current=[{"type": "external", "additional_staff_type_id": None}])
+
+
+def test_external_physicians_may_be_a_nurtured_units_stations_own_type() -> None:
+    validate_type(assignee_type="external", is_nurtured=True)
+    with pytest.raises(StationValidationError) as error:
+        validate_type(assignee_type="external")
+    assert error.value.code == "external_assignee_type_not_supported"
+    # Kept on a station that already is theirs.
+    validate_type(assignee_type="external", current_type="external")
+    # The residents' rules still don't apply to them.
+    with pytest.raises(StationValidationError) as error:
+        validate_type(assignee_type="external", is_nurtured=True, is_default=True)
+    assert error.value.code == "station_resident_only_rules"
+
+
+def test_every_station_staff_type_can_be_stored() -> None:
+    """The database model's list of station staff types has every type the API takes (external physicians included)."""
+    assert {t.value for t in ApiStationAssigneeType} == {t.value for t in StationAssigneeType}
+    to_db = Station.__table__.c.assignee_type.type.bind_processor(postgresql.dialect())
+    assert to_db is not None and to_db(ApiStationAssigneeType.EXTERNAL) == "EXTERNAL"

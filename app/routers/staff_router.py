@@ -3,7 +3,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from uuid import UUID
-from app.schemas.schemas import PreferredOnCallStationsUpdate, StaffCreate, StaffMove, StaffUpdate, StaffResponse
+from app.schemas.schemas import (
+    PreferredOnCallShiftCountUpdate, PreferredOnCallStationsUpdate, StaffCreate, StaffUpdate, StaffResponse,
+)
 from app.models.models import StaffType
 from app.services.schedule_service import ScheduleService
 from app.services.staff_service import StaffService, StaffTypeError
@@ -64,6 +66,25 @@ def set_preferred_on_call_stations(
         authz.authorize_unit(user, unit_id)
     service.set_preferred_on_call_stations(data.month, data.station_ids_by_member)
 
+@router.put("/preferredOnCallShiftCount", status_code=status.HTTP_204_NO_CONTENT)
+def set_preferred_on_call_shift_count(
+    data: PreferredOnCallShiftCountUpdate,
+    service: StaffService = Depends(get_staff_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+) -> None:
+    """Sets a month's preferred number of on-call shifts of several staff members, of any units the user manages: all
+    or none."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.require_admin_role(user)
+    try:
+        unit_ids = service.get_members_units(set(data.shift_count_by_member))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    for unit_id in unit_ids:
+        authz.authorize_unit(user, unit_id)
+    service.set_preferred_on_call_shift_count(data.month, data.shift_count_by_member)
+
 @router.get("/{member_id}", response_model=StaffResponse)
 def get_member(
     member_id: UUID,
@@ -117,30 +138,6 @@ def update_member(
         if member_data.get("archived_since"):
             schedule_service.remove_staff_member(member_id, member_data["archived_since"], user.id)
         return updated
-    except StaffTypeError as e:
-        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-
-@router.post("/{member_id}/move", response_model=StaffResponse)
-def move_member(
-    member_id: UUID,
-    unit_id: UUID,
-    data: StaffMove,
-    service: StaffService = Depends(get_staff_service),
-    schedule_service: ScheduleService = Depends(get_schedule_service),
-    authz: AuthorizationService = Depends(get_authorization_service),
-    current_user: dict = Depends(bind_current_user),
-):
-    """Moves a resident to non-resident staff, or back, from a month on, taking them out of the
-    schedules saved for that month and later, in every unit; returns their new record."""
-    user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit(user, unit_id)
-    authz.require_admin_role(user)
-    try:
-        moved = service.move_member(member_id, unit_id, StaffType(data.staff_type.value), data.month, data.additional_staff_type_id)
-        schedule_service.remove_staff_member(member_id, data.month, user.id)
-        return moved
     except StaffTypeError as e:
         return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
     except ValueError as e:

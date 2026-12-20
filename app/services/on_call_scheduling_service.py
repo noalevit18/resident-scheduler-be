@@ -66,8 +66,11 @@ class OnCallSchedulingService:
     ) -> OnCallSchedulingSaveResponse:
         """Validates everything, then writes it all under one new version, atomically. When the division handles
         on-call per unit, the constraints must be `unit_id`'s, and so must the rosters unless
-        `may_save_any_units_roster` (a division admin or owner)."""
-        scoped_unit_ids: set[UUID] = set() if may_save_any_units_roster else {roster.unit_id for roster in data.rosters}
+        `may_save_any_units_roster` (a division admin or owner), or they're a nurtured unit's: the residents who staff
+        it come from the division's units, whose admins may all edit it."""
+        scoped_unit_ids: set[UUID] = set() if may_save_any_units_roster else {
+            roster.unit_id for roster in data.rosters if not self.version_repository.is_nurtured(roster.unit_id)
+        }
         if data.constraints:
             scoped_unit_ids.add(data.constraints.unit_id)
         unit_ids = scoped_unit_ids | {roster.unit_id for roster in data.rosters}

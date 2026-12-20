@@ -63,6 +63,8 @@ class StationAssigneeType(str, enum.Enum):
     ATTENDING = "attending"
     INTERN = "intern"
     ADDITIONAL = "additional"
+    # A nurtured unit's external on-call physicians (stored as EXTERNAL, like the others by name).
+    EXTERNAL = "external"
 
 
 class SpecialDateType(str, enum.Enum):
@@ -241,9 +243,13 @@ class StaffMember(Base):
     # {"YYYY-MM": {"<on_call_station_id>": rank}} — on-call stations the member is
     # certified for that month, each with a rank (1..5) that's no longer used.
     month_on_call_certifications: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
-    # {"YYYY-MM": [on_call_station_id, ...]} — the stations preferred for the member; like the
-    # certifications, a month without an entry carries on the last one before it ([]: none).
+    # {"YYYY-MM": [on_call_station_id, ...]} — the stations preferred for the member, the only ones the
+    # generator gives them; like the certifications, a month without an entry carries on the last one before it
+    # ([]: none).
     month_preferred_on_call_stations: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
+    # {"YYYY-MM": shift_count} — how many on-call shifts the generator best gives the member that month; a month
+    # without an entry has none (their fair share).
+    month_preferred_on_call_shift_count: Mapped[Optional[dict]] = mapped_column(JSONB, server_default="{}")
     active_since: Mapped[Optional[str]] = mapped_column(Text)
     archived_since: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -437,6 +443,10 @@ class Station(Base):
     additional_staff_type_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("additional_staff_types.id", ondelete="SET NULL"),
     )
+    # [{"type": "<station_assignee_type value>", "additional_staff_type_id": int | null}] — other kinds of staff who
+    # may also staff the station (e.g. additional staff on Saturdays). assignee_type stays the station's own: the one
+    # the generator fills it with and the residents' rules go by. Never residents (they're always the own type).
+    extra_assignee_types: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
     # The Firestore `stations` doc id this row was migrated from (NULL for
     # stations created through the API) — lets the migration script upsert.
     firestore_id: Mapped[Optional[str]] = mapped_column(Text)
@@ -487,6 +497,10 @@ class StationVersion(Base):
     additional_staff_type_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("additional_staff_types.id", ondelete="SET NULL"),
     )
+    # [{"type": "<station_assignee_type value>", "additional_staff_type_id": int | null}] — other kinds of staff who
+    # may also staff the station (e.g. additional staff on Saturdays). assignee_type stays the station's own: the one
+    # the generator fills it with and the residents' rules go by. Never residents (they're always the own type).
+    extra_assignee_types: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
 
@@ -904,6 +918,10 @@ class StaffMemberOnCallSubmission(Base):
             "date IS NOT NULL OR (preference IS NULL AND constraint_type_id IS NULL)",
             name="ck_staff_member_on_call_submissions_value_needs_date",
         ),
+        CheckConstraint(
+            "preferred_shift_count IS NULL OR (date IS NULL AND preferred_shift_count BETWEEN 0 AND 31)",
+            name="ck_staff_member_on_call_submissions_preferred_shift_count",
+        ),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     unit_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="CASCADE"), nullable=False)
@@ -916,6 +934,11 @@ class StaffMemberOnCallSubmission(Base):
     preference: Mapped[Optional[int]] = mapped_column(SmallInteger)
     constraint_type_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("constraint_types.id", ondelete="CASCADE"))
     comment: Mapped[Optional[str]] = mapped_column(Text)
+    # On the date-less row only: the number of on-call shifts the submitter would like this month.
+    preferred_shift_count: Mapped[Optional[int]] = mapped_column(SmallInteger)
+    # A date-less row an admin added (a comment or the number of shifts) for someone who hasn't submitted: it doesn't
+    # count as a submission. Their own submission takes the row over.
+    added_by_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     submitted_empty: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

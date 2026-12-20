@@ -19,6 +19,9 @@ class FakeVersionRepository:
     def division_of(self, unit_id: UUID) -> Optional[UUID]:
         return self.division_id
 
+    def is_nurtured(self, unit_id: UUID) -> bool:
+        return False
+
     def unit_name(self, unit_id: UUID) -> Optional[str]:
         return self.unit_names.get(unit_id)
 

@@ -253,18 +253,25 @@ class StaffRepository:
             }
         self.db.commit()
 
-    def move(
-        self, member: StaffMember, staff_type: StaffType, month: str, additional_staff_type_id: Optional[int] = None,
-    ) -> StaffMember:
-        """Archives `member` from `month` and adds them anew, as `staff_type`, from that month."""
-        member.archived_since = month
-        moved = StaffMember(
-            unit_id=member.unit_id, user_id=member.user_id, name=member.name, staff_type=staff_type,
-            additional_staff_type_id=additional_staff_type_id, active_since=month,
+    def set_preferred_on_call_shift_count(self, month: str, shift_count_by_member: dict[UUID, Optional[int]]) -> None:
+        """Sets (or, with None, clears) the month's number of each member, their other months kept, all at once —
+        locked and reread like set_preferred_on_call_stations."""
+        members = (
+            self.db.query(StaffMember)
+            .filter(StaffMember.id.in_(list(shift_count_by_member)))
+            .order_by(StaffMember.id)
+            .populate_existing()
+            .with_for_update()
+            .all()
         )
-        self.db.add(moved)
+        for member in members:
+            counts = {**(member.month_preferred_on_call_shift_count or {})}
+            if shift_count_by_member[member.id] is None:
+                counts.pop(month, None)
+            else:
+                counts[month] = shift_count_by_member[member.id]
+            member.month_preferred_on_call_shift_count = counts
         self.db.commit()
-        return moved
 
     def delete(self, member_id: UUID, unit_id: UUID):
         obj = self.db.query(StaffMember).filter(StaffMember.id == member_id, StaffMember.unit_id == unit_id).first()

@@ -108,5 +108,6 @@ class UnitService:
             "division_id": unit.division_id,
             "division_name": division_name,
             "hospital_name": hospital_name,
-            "account_id": account_id
+            "account_id": account_id,
+            "is_nurtured": unit.is_nurtured,
         }

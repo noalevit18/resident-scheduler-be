@@ -26,6 +26,7 @@ from app.schemas.schemas import (
     OnCallReplacementOption,
     OnCallReplacementRequest,
     OnCallReplacementResponse,
+    OnCallShiftCountMiss,
     OnCallUnhonoredWant,
     OnCallResidentDay,
     OnCallStaffingShortage,
@@ -332,6 +333,7 @@ class OnCallGenerationService:
                     preferences=dict(resident.preferences),
                     previous_weekend_shifts=previous_weekend_shifts[resident.id],
                     preferred_station_ids=frozenset(resident.preferred_station_ids),
+                    preferred_shift_count=resident.preferred_shift_count,
                 )
                 for resident in self._residents_only(data.residents)
             ],
@@ -358,9 +360,9 @@ class OnCallGenerationService:
 
         logger.info(
             "Generated %d on-call shifts (division_id=%s, month=%s, unit_ids=%s, unfilled_slots=%d, unhonored_wants=%d, "
-            "sandwiches=%d, idle_residents=%d, optimal=%s, workers=%d, time_limit=%.0fs) by %s",
+            "sandwiches=%d, idle_residents=%d, shift_count_misses=%d, optimal=%s, workers=%d, time_limit=%.0fs) by %s",
             len(result.shifts), division_id, month, [str(unit_id) for unit_id in data.unit_ids], len(result.unfilled_slots),
-            len(result.unhonored_wants), len(result.sandwich_days), len(result.idle_residents), result.is_optimal,
+            len(result.unhonored_wants), len(result.sandwich_days), len(result.idle_residents), len(result.shift_count_misses), result.is_optimal,
             solver_workers(), solver_input.time_limit_seconds, get_current_user_label(),
         )
         if result.skipped_phases:
@@ -392,6 +394,12 @@ class OnCallGenerationService:
             idle_residents=[
                 OnCallIdleResident(resident_id=entry.resident_id, unit_id=entry.unit_id, reason=entry.reason.value)
                 for entry in result.idle_residents
+            ],
+            shift_count_misses=[
+                OnCallShiftCountMiss(
+                    resident_id=entry.resident_id, unit_id=entry.unit_id, preferred=entry.preferred, given=entry.given,
+                )
+                for entry in result.shift_count_misses
             ],
         )
 

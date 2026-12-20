@@ -25,12 +25,20 @@ def get_users_comments(
     schedule and on-call constraints calendars. `member_id_of` gives the id
     the calendar lists the submitter under."""
     comments_by_member: dict = defaultdict(list)
+    # On-call submissions only: the general row's preferred number of shifts.
+    shift_count_by_member: dict = {}
     for s in submissions:
         if s.comment:
             comments_by_member[member_id_of(s)].append(ConstraintUserComment(date=s.date, comment=s.comment))
+        shift_count = getattr(s, "preferred_shift_count", None)
+        if s.date is None and shift_count is not None:
+            shift_count_by_member[member_id_of(s)] = shift_count
     return [
-        ConstraintUserComments(staff_member_id=staff_id, comments=entries)
-        for staff_id, entries in comments_by_member.items()
+        ConstraintUserComments(
+            staff_member_id=staff_id, comments=comments_by_member.get(staff_id, []),
+            preferred_shift_count=shift_count_by_member.get(staff_id),
+        )
+        for staff_id in [*comments_by_member, *(i for i in shift_count_by_member if i not in comments_by_member)]
     ]
 
 

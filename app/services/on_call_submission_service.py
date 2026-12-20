@@ -10,7 +10,8 @@ from app.services.external_on_call_physician_service import ExternalOnCallPhysic
 from app.services.staff_member_submission_metadata_service import StaffMemberSubmissionMetadataService
 from app.services.staff_service import StaffService
 from app.services.user_service import UserService
-from app.schemas.schemas import MemberMonthlyOnCallSubmissionUpdate
+from app.schemas.schemas import ConstraintUserComments, MemberMonthlyOnCallSubmissionUpdate, OnCallSubmissionCommentsUpdate
+from app.services.constraint_service import get_users_comments
 from app.context import get_current_user_label
 
 logger = logging.getLogger(__name__)
@@ -79,15 +80,19 @@ class OnCallSubmissionService:
 
         target = OnCallSubmitter(staff_member_id=staff_member_id, external_physician_id=external_physician_id)
         if is_admin:
-            if staff_member_id is not None:
-                self.staff_service.get_staff_member(staff_member_id, unit_id)  # raises ValueError if not in this unit
-            elif external_physician_id is not None and not self.external_physician_service.get_by_ids(
-                [external_physician_id], unit_id,
-            ):
-                raise ValueError("External physician not found")
+            self._require_in_unit(unit_id, target)
         elif self._resolve_self(unit_id, month, current_user) != target:
             raise AuthorizationError("You can only view your own submission")
         return self.repository.get_by_submitter_month(unit_id, target, month)
+
+    def _require_in_unit(self, unit_id: UUID, submitter: OnCallSubmitter) -> None:
+        """Raises ValueError unless the submitter is a staff member or an external physician of the unit."""
+        if submitter.staff_member_id is not None:
+            self.staff_service.get_staff_member(submitter.staff_member_id, unit_id)  # raises ValueError if not in it
+        elif submitter.external_physician_id is None or not self.external_physician_service.get_by_ids(
+            [submitter.external_physician_id], unit_id,
+        ):
+            raise ValueError("External physician not found")
 
     def get_submission_status(self, unit_id: UUID, month: str):
         """One row per resident and per external physician active in the
@@ -137,3 +142,23 @@ class OnCallSubmissionService:
             len(rows), unit_id, submitter, month, empty, get_current_user_label(),
         )
         return rows
+
+    def update_comments(self, unit_id: UUID, month: str, data: OnCallSubmissionCommentsUpdate) -> ConstraintUserComments:
+        """An admin's edit of a submitter's comments and preferred number of shifts — also for one who hasn't
+        submitted. Raises ValueError for a staff member or external physician not of the unit."""
+        submitter = OnCallSubmitter(data.staff_member_id, data.external_physician_id)
+        self._require_in_unit(unit_id, submitter)
+        rows = self.repository.update_comments(
+            unit_id, submitter, month, data.general_comment, data.preferred_shift_count,
+            {entry.date: entry.comment for entry in data.dated_comments},
+        )
+        logger.info(
+            "Updated on-call submission comments (unit_id=%s, %s, month=%s) by %s",
+            unit_id, submitter, month, get_current_user_label(),
+        )
+        submitter_id = data.staff_member_id or data.external_physician_id
+        assert submitter_id is not None
+        return next(
+            iter(get_users_comments(rows, lambda s: s.submitter_id)),
+            ConstraintUserComments(staff_member_id=submitter_id, comments=[]),
+        )

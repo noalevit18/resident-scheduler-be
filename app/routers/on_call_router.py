@@ -74,15 +74,19 @@ def _division_id_for_unit(unit_id: UUID, unit_service: UnitService) -> UUID:
     return unit["division_id"]
 
 
-def _authorize_unit_on_call_write(
+def authorize_unit_on_call_write(
     user: UserResponse, unit_id: UUID, authz: AuthorizationService, unit_service: UnitService,
     settings_service: OnCallSettingsService,
 ) -> UUID:
     """Who may change a unit's on-call roster: any admin of its division when the division handles
-    on-call as a whole; only the unit's own admins when it's handled per unit. Returns the unit's division."""
+    on-call as a whole, or the unit is nurtured (staffed by the division's residents); else, when it's handled per
+    unit, only the unit's own admins. Returns the unit's division."""
     authz.require_admin_role(user)
-    division_id = _division_id_for_unit(unit_id, unit_service)
-    if settings_service.is_unit_scoped(division_id):
+    unit = unit_service.get_unit_details(unit_id)
+    if not unit:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unit not found")
+    division_id = unit["division_id"]
+    if settings_service.is_unit_scoped(division_id) and not unit.get("is_nurtured"):
         authz.authorize_unit(user, unit_id)
     else:
         authz.authorize_division(user, division_id)
@@ -157,7 +161,7 @@ def update_on_call_shifts(
 ):
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    division_id = _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
+    division_id = authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     try:
         return service.update_monthly_shifts(unit_id, division_id, month, data, user.id)
     except OnCallVersionConflictError as e:
@@ -333,7 +337,7 @@ def replace_on_call_day_notes(
     if scope_error:
         return scope_error
     if unit_id is not None:
-        _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
+        authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     try:
         return service.update_monthly_notes(division_id, unit_id, month, data, user.id)
     except OnCallDayNoteError as e:
@@ -366,7 +370,7 @@ def publish_on_call_version(
 ):
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
+    authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     try:
         return service.publish_version(unit_id, month, version, user.id)
     except ValueError as e:
@@ -410,7 +414,7 @@ def save_on_call_scheduling(
     may be any unit's, as stations are transferred between units."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    division_id = _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
+    division_id = authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     if data.constraints:
         authz.authorize_unit(user, data.constraints.unit_id)
         authz.authorize_account(user, data.account_id)
@@ -458,7 +462,7 @@ def unpublish_on_call_scheduling_version(
     """Unpublishes every roster the version published — only `unit_id`'s when the division handles on-call per unit."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    division_id = _authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
+    division_id = authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
     try:
         service.unpublish(unit_id, division_id, month, version)
     except ValueError as e:
@@ -527,7 +531,7 @@ def suggest_on_call_replacements(
     may edit the unit's roster."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    division_id = _authorize_unit_on_call_write(user, data.unit_id, authz, unit_service, settings_service)
+    division_id = authorize_unit_on_call_write(user, data.unit_id, authz, unit_service, settings_service)
     try:
         return service.suggest_replacements(division_id, month, data)
     except OnCallGenerationError as e:
