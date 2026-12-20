@@ -1,19 +1,23 @@
 """The on-call generator's optimization model (OR-Tools CP-SAT). Pure: no database, no request objects.
 
-Hard rules (never broken): a resident takes only stations they're eligible for, of their unit's slots (or a priority
-unit's slot on a day they asked for), never on a "can't" day, at most one shift a day and never two days in a row
-(the current shifts and the previous month's last days included).
+Hard rules (never broken): a resident takes only stations they're eligible for — and, when stations are preferred for
+them this month, only those — of their unit's slots (or a priority unit's slot on a day they asked for), never on a
+"can't" day, at most one shift a day and never two days in a row (the current shifts and the previous month's last days
+included).
 
 Everything else is a penalty, so the model always has a solution, in this order (see Phase: each is optimized only
 among the best schedules of those before it):
 an unfilled slot > a priority unit's resident's unhonored want of its "turns" station > an unhonored want / prefer > a
 nurtured unit below its rotational minimum > a sandwich > uneven days of each "turns" station between its turn units
-(then a unit's two days of it in a row, then their weekend days) > uneven shifts in each "turns" station among a
-unit's residents who can take it > uneven weekend shifts (counting the previous month's) > uneven total shifts > many of a
-rotation's residents out of the daily schedule for on-call the same day > a "prefer not" day > few shifts in the
-stations preferred for a resident this month > a resident's shifts close together (rather than spread over the month) >
-a versatile resident in a station others could take > a unit short of residents for its daily schedule > the busiest
+(then a unit's two days of it in a row, then their weekend days) > a resident's shifts off the number preferred for them
+this month > uneven shifts in each "turns" station among a unit's residents who can take it > uneven weekend shifts
+(counting the previous month's) > uneven total shifts > many of a rotation's residents out of the daily schedule for
+on-call the same day > a "prefer not" day > a resident's shifts close together (rather than spread over the month) > a
+versatile resident in a station others could take > a unit short of residents for its daily schedule > the busiest
 resident's shift count > a resident at the same station again and again.
+
+Wanted days next to each other can't all be had (never two days in a row): either will do, so a shift on one honors the
+other too. Taking two of them around a third would only add a sandwich.
 
 A "turns" station's day still to give (SolverSlot.turn_unit_ids) goes to whichever of its turn units the balance
 picks, after the priority unit's residents' wants. The phases up to the turn units' balance are solved for the whole
@@ -47,12 +51,12 @@ class Phase(IntEnum):
     """The model is solved phase by phase: each one is optimized only among the best schedules of those before it."""
     REQUIRED = 0  # stations filled, wants (a priority unit's in its "turns" stations first), minimums, sandwiches
     TURN_UNITS = 1  # each "turns" station's days even between its turn units, taking turns, then their weekends
-    TURNS = 2  # each "turns" station's days even among the unit's residents who can take it
-    WEEKENDS = 3
-    TOTALS = 4
-    ROTATIONS = 5  # each day's residents out of the daily schedule for on-call spread over the rotations
-    PREFER_NOT = 6  # a resident's "prefer not" days avoided
-    PREFERRED_STATIONS = 7  # residents in the stations preferred for them this month
+    SHIFT_COUNTS = 2  # residents with a number of shifts preferred for them this month given it
+    TURNS = 3  # each "turns" station's days even among the unit's residents who can take it
+    WEEKENDS = 4
+    TOTALS = 5
+    ROTATIONS = 6  # each day's residents out of the daily schedule for on-call spread over the rotations
+    PREFER_NOT = 7  # a resident's "prefer not" days avoided
     SPREAD = 8  # each resident's shifts spread over the month
     REST = 9  # versatile residents saved for their stations, then daily staffing, fewer shifts and station variety
 
@@ -62,8 +66,8 @@ DIVISION_PHASES = frozenset({Phase.REQUIRED, Phase.TURN_UNITS})
 
 # A phase's share of the time left: the first decides the most, and the later ones start from its schedule.
 PHASE_TIME_SHARE = {
-    Phase.REQUIRED: 4, Phase.TURN_UNITS: 1, Phase.TURNS: 1, Phase.WEEKENDS: 1, Phase.TOTALS: 1, Phase.ROTATIONS: 1,
-    Phase.PREFER_NOT: 1, Phase.PREFERRED_STATIONS: 1, Phase.SPREAD: 2, Phase.REST: 1,
+    Phase.REQUIRED: 4, Phase.TURN_UNITS: 1, Phase.SHIFT_COUNTS: 1, Phase.TURNS: 1, Phase.WEEKENDS: 1, Phase.TOTALS: 2,
+    Phase.ROTATIONS: 1, Phase.PREFER_NOT: 1, Phase.SPREAD: 2, Phase.REST: 1,
 }
 
 
@@ -90,6 +94,9 @@ TURN_IN_A_ROW_WEIGHT = 40
 ROTATION_OUT_SCALE = 120
 # Phase.SPREAD: a resident's shifts beyond one in this many days in a row.
 SPREAD_WINDOW_DAYS = 6
+# A preferred number of shifts below this share of the unit's average is ignored: asking for far fewer shifts than
+# everyone else gets isn't a preference the generator weighs (e.g. with 4.5 on average, 2 is ignored and 3 isn't).
+MIN_PREFERRED_SHARE_OF_AVERAGE = 2 / 3
 
 # By environment, as they depend on its CPU: more workers than vCPUs slow each other down, until whole phases end with
 # no result and their goals (even turns, fair totals…) are skipped.
@@ -129,8 +136,16 @@ class SolverResident:
     # 2 = want, 1 = prefer, -1 = prefer not, -2 = can't; a missing day is "can".
     preferences: dict[date, int]
     previous_weekend_shifts: int = 0
-    # Of the eligible stations, those they're best given this month.
+    # Of the eligible stations, the only ones the generator gives them this month (none: any eligible one).
     preferred_station_ids: frozenset[int] = frozenset()
+    # How many shifts this month (the current ones included) they're best given; None: their fair share.
+    preferred_shift_count: Optional[int] = None
+
+    def can_be_given(self, station_id: int) -> bool:
+        """Whether the generator may give them the station: eligible, and preferred for them if any is."""
+        return station_id in self.eligible_station_ids and (
+            not self.preferred_station_ids or station_id in self.preferred_station_ids
+        )
 
 
 @dataclass(frozen=True)
@@ -207,7 +222,7 @@ class Shortage:
 
 class IdleReason(str, Enum):
     """Why a generated unit's resident can't be given any shift."""
-    NO_ELIGIBLE_STATION = "no_eligible_station"  # eligible for none of the stations their unit populates
+    NO_ELIGIBLE_STATION = "no_eligible_station"  # eligible for (or preferred) none of the stations their unit populates
     NO_OPEN_DAY = "no_open_day"  # eligible, but "can't" (or next to a current shift) on every such day
 
 
@@ -216,6 +231,15 @@ class IdleResident:
     resident_id: UUID
     unit_id: UUID
     reason: IdleReason
+
+
+@dataclass(frozen=True)
+class ShiftCountMiss:
+    """A resident given another number of shifts this month (the current ones included) than preferred for them."""
+    resident_id: UUID
+    unit_id: UUID
+    preferred: int
+    given: int
 
 
 @dataclass
@@ -231,6 +255,7 @@ class SolverResult:
     sandwich_days: list[ResidentDay] = field(default_factory=list)
     shortages: list[Shortage] = field(default_factory=list)
     idle_residents: list[IdleResident] = field(default_factory=list)
+    shift_count_misses: list[ShiftCountMiss] = field(default_factory=list)
     # The phases time ran out on before any result, for a unit at least: their goals weren't optimized.
     skipped_phases: list[Phase] = field(default_factory=list)
 
@@ -267,6 +292,7 @@ class OnCallModel:
         self.priority_days: dict[UUID, set[date]] = {}
         # Per "turns" station and turn unit, the days still to give and whether the unit takes each.
         self.turn_days: dict[tuple[int, UUID], list[tuple[date, cp_model.IntVar]]] = {}
+        self._preferred_counts: Optional[dict[UUID, int]] = None
 
     # --- Building blocks ---
 
@@ -302,7 +328,7 @@ class OnCallModel:
         return (
             resident.is_generated
             and (self.is_slot_unit(resident, slot) or self.is_priority_request(resident, slot))
-            and slot.station_id in resident.eligible_station_ids
+            and resident.can_be_given(slot.station_id)
             and preference != CANT
             and not any(self.is_fixed(resident.id, slot.date + timedelta(days=offset)) for offset in (-1, 0, 1))
         )
@@ -326,9 +352,6 @@ class OnCallModel:
                     by_turn_unit.setdefault(resident.unit_id, []).append(var)
                 if self.preference(resident, slot.date) == PREFER_NOT:
                     self.penalize(Phase.PREFER_NOT, var)
-                if slot.station_id in resident.preferred_station_ids:
-                    # A gain, not a cost on the other stations: those would give a resident with preferences fewer shifts.
-                    self.penalize(Phase.PREFERRED_STATIONS, -var)
             shortage = self.model.NewIntVar(0, slot.required, f"unfilled_{index}")
             self.model.Add(sum(taken) + shortage == slot.required)
             self.penalize(Phase.REQUIRED, UNFILLED_SLOT_WEIGHT * shortage)
@@ -355,6 +378,21 @@ class OnCallModel:
             if following:
                 self.model.Add(sum(variables) + sum(following) <= 1)
 
+    def is_wanted(self, resident: SolverResident, day: date) -> bool:
+        return day in self.month_days and self.preference(resident, day) >= PREFER
+
+    def honoring(self, resident: SolverResident, day: date) -> Expr:
+        """How many of the resident's shifts honor their want of `day`: that day's, or — wanted days next to each
+        other can't all be had, so either will do — a wanted day next to it. A priority unit's resident's want of its
+        "turns" station is for that day only."""
+        if self.preference(resident, day) == WANT and day in self.priority_days.get(resident.id, set()):
+            return self.on_call(resident.id, day)
+        return sum(
+            self.on_call(resident.id, other)
+            for other in (day - timedelta(days=1), day, day + timedelta(days=1))
+            if other == day or self.is_wanted(resident, other)
+        )
+
     def add_wants(self) -> None:
         for resident in self.data.residents:
             if not resident.is_generated:
@@ -362,10 +400,16 @@ class OnCallModel:
             for day, preference in resident.preferences.items():
                 if preference < PREFER or day not in self.month_days or self.is_fixed(resident.id, day):
                     continue
-                # Unhonored: 1 - on call. A day with no slot they can take stays unhonored, at a constant cost.
                 is_priority = preference == WANT and day in self.priority_days.get(resident.id, set())
                 weight = PRIORITY_WANT_WEIGHT if is_priority else WANT_WEIGHT[preference]
-                self.penalize(Phase.REQUIRED, weight * (1 - self.on_call(resident.id, day)))
+                honoring = self.honoring(resident, day)
+                if isinstance(honoring, int):
+                    # Honored by a current shift next to it, or with no slot they can take: a constant.
+                    self.penalize(Phase.REQUIRED, weight * (1 - min(honoring, 1)))
+                    continue
+                honored = self.model.NewBoolVar(f"honored_{resident.id}_{day}")
+                self.model.Add(honored <= honoring)
+                self.penalize(Phase.REQUIRED, weight * (1 - honored))
 
     def add_sandwiches(self) -> None:
         first_day = min(self.data.days)
@@ -524,6 +568,57 @@ class OnCallModel:
                 self.model.Add(excess >= count - 1)
                 self.penalize(Phase.SPREAD, excess)
 
+    def average_shifts(self) -> dict[UUID, float]:
+        """Per generated unit, the shifts of the month each of its residents who can be on call gets on average: its
+        current shifts and its slots (a "turns" day shared among its turn units), over those residents."""
+        takers: dict[UUID, list[UUID]] = {}
+        for resident in self.data.residents:
+            if resident.is_generated and any(
+                self.day_vars.get((resident.id, day)) or self.is_fixed(resident.id, day) for day in self.data.days
+            ):
+                takers.setdefault(resident.unit_id, []).append(resident.id)
+        shifts: dict[UUID, float] = {unit_id: 0.0 for unit_id in takers}
+        for unit_id, resident_ids in takers.items():
+            shifts[unit_id] += sum(self.is_fixed(resident_id, day) for resident_id in resident_ids for day in self.data.days)
+        for slot in self.data.slots:
+            units = slot.turn_unit_ids or frozenset({slot.unit_id})
+            for unit_id in units & shifts.keys():
+                shifts[unit_id] += slot.required / len(units)
+        return {unit_id: shifts[unit_id] / len(resident_ids) for unit_id, resident_ids in takers.items()}
+
+    def preferred_counts(self) -> dict[UUID, int]:
+        """The preferred numbers of shifts the generator weighs: of the generated units' residents, those not far below
+        their unit's average (see MIN_PREFERRED_SHARE_OF_AVERAGE)."""
+        if self._preferred_counts is None:
+            averages = self.average_shifts()
+            counts: dict[UUID, int] = {}
+            for members in self.unit_members().values():
+                for resident in members:
+                    preferred = resident.preferred_shift_count
+                    if preferred is None:
+                        continue
+                    average = averages.get(resident.unit_id, 0.0)
+                    if preferred < average * MIN_PREFERRED_SHARE_OF_AVERAGE:
+                        logger.info(
+                            "Ignoring preferred on-call shift count %d of resident_id=%s: far below the unit's average %.1f",
+                            preferred, resident.id, average,
+                        )
+                        continue
+                    counts[resident.id] = preferred
+            self._preferred_counts = counts
+        return self._preferred_counts
+
+    def add_shift_counts(self) -> None:
+        """Each resident with a number of shifts preferred for them this month: as close to it as can be."""
+        for resident_id, preferred in self.preferred_counts().items():
+            total = sum(self.on_call(resident_id, day) for day in self.data.days)
+            if isinstance(total, int):
+                continue
+            off = self.model.NewIntVar(0, len(self.data.days), f"shift_count_off_{resident_id}")
+            self.model.Add(off >= total - preferred)
+            self.model.Add(off >= preferred - total)
+            self.penalize(Phase.SHIFT_COUNTS, off)
+
     def add_rest(self) -> None:
         self.add_versatility()
         for unit_id, members in self.unit_members().items():
@@ -597,6 +692,7 @@ class OnCallModel:
         # Each phase's own variables join the model only when it's solved: earlier, they'd only slow the search.
         builders = {
             Phase.TURN_UNITS: [self.add_turn_unit_balance],
+            Phase.SHIFT_COUNTS: [self.add_shift_counts],
             Phase.TURNS: [self.add_turns_balance],
             Phase.WEEKENDS: [self.add_weekend_balance],
             Phase.TOTALS: [self.add_total_balance],
@@ -606,10 +702,9 @@ class OnCallModel:
         }
 
         deadline = time.monotonic() + self.data.time_limit_seconds
-        # With no preferred station to give, its phase would only take the others' time.
-        phases = tuple(
-            phase for phase in self.phases if phase != Phase.PREFERRED_STATIONS or self.objectives[phase]
-        )
+        # With no number of shifts preferred for anyone, its phase would only take the others' time.
+        has_shift_counts = bool(self.preferred_counts())
+        phases = tuple(phase for phase in self.phases if phase != Phase.SHIFT_COUNTS or has_shift_counts)
         best: Optional[cp_model.CpSolver] = None
         is_optimal = True
         skipped: list[Phase] = []
@@ -736,7 +831,18 @@ class OnCallModel:
                 result.shortages.append(Shortage(rule.unit_id, rule.is_nurtured, day, available, required))
         result.shifts.sort(key=lambda shift: (shift.date, shift.station_id))
         result.idle_residents = self.idle_residents()
+        result.shift_count_misses = self.shift_count_misses(value)
         return result
+
+    def shift_count_misses(self, value) -> list[ShiftCountMiss]:
+        """Those whose preferred number of shifts was weighed and not given (the ignored ones aren't misses)."""
+        misses = []
+        for resident_id, preferred in self.preferred_counts().items():
+            resident = self.residents[resident_id]
+            given = sum(value(self.on_call(resident_id, day)) for day in self.data.days)
+            if given != preferred:
+                misses.append(ShiftCountMiss(resident_id, resident.unit_id, preferred, given))
+        return misses
 
     def idle_residents(self) -> list[IdleResident]:
         """The generated units' residents (external physicians aside) no slot could go to, and why."""
@@ -746,7 +852,7 @@ class OnCallModel:
             if not resident.is_generated or resident.is_external or resident.id in with_slots:
                 continue
             eligible = any(
-                self.is_slot_unit(resident, slot) and slot.station_id in resident.eligible_station_ids
+                self.is_slot_unit(resident, slot) and resident.can_be_given(slot.station_id)
                 for slot in self.data.slots
             )
             reason = IdleReason.NO_OPEN_DAY if eligible else IdleReason.NO_ELIGIBLE_STATION
@@ -759,7 +865,7 @@ class OnCallModel:
             if not resident.is_generated:
                 continue
             for day, preference in sorted(resident.preferences.items()):
-                if preference >= PREFER and day in self.month_days and not value(self.on_call(resident.id, day)):
+                if preference >= PREFER and day in self.month_days and not value(self.honoring(resident, day)):
                     unhonored.append(ResidentDay(resident.id, resident.unit_id, day))
         return unhonored
 

@@ -175,7 +175,9 @@ class ScheduleService:
                     )
                 staff_ids.update(station_staff_ids)
                 external_ids.update(station_external_ids)
-        if staff_ids - self.staff_service.get_schedule_member_ids(list(staff_ids), unit_id, month):
+        unknown_staff = staff_ids - self.staff_service.get_schedule_member_ids(list(staff_ids), unit_id, month)
+        if unknown_staff:
+            logger.warning("Schedule save refused: staff members %s not in unit_id=%s for %s", sorted(map(str, unknown_staff)), unit_id, month)
             raise ScheduleValidationError("schedule_staff_member_not_found", "One or more staff members are not in this unit")
         if external_ids:
             physicians = self.external_physician_service.get_by_ids(list(external_ids), unit_id)
@@ -183,7 +185,12 @@ class ScheduleService:
             attached = {
                 p.id for p in self.staff_service.get_attached_on_call_external_physicians(unit_id, month)
             } if others else set()
-            if others - attached or any(not is_active_in_month(p, month) for p in physicians.values()):
+            refused = (others - attached) | {pid for pid, p in physicians.items() if not is_active_in_month(p, month)}
+            if refused:
+                logger.warning(
+                    "Schedule save refused: external physicians %s not in unit_id=%s or not active in %s",
+                    sorted(map(str, refused)), unit_id, month,
+                )
                 raise ScheduleValidationError(
                     "schedule_external_physician_not_found",
                     "One or more external physicians are not in this unit or not active this month",

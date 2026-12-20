@@ -1,11 +1,13 @@
 import logging
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 from uuid import UUID
 
 from app.models.models import Station, StationAssigneeType, StationVersion
 from app.repositories.station_repository import StationRepository, version_in_effect
-from app.schemas.schemas import StationCreate, StationResponse, StationUpdate, StationVersionResponse
+from app.schemas.schemas import (
+    RelatedStationResponse, StationCreate, StationResponse, StationUpdate, StationVersionResponse,
+)
 from app.services.additional_staff_type_service import AdditionalStaffTypeService
 from app.services.on_call_station_service import OnCallStationService
 from app.services.unit_service import UnitService
@@ -23,6 +25,8 @@ VERSIONED_STATION_FIELDS = (
     "min_staff_on_half_day", "active_days", "recurrence_type",
     "recurrence_interval", "recurrence_base_date", "enable_stand_by", "active_on_sabbatical", "active_on_half_day",
     "prefer_day_before_on_call", "assignee_type", "additional_staff_type_id", "include_in_generation",
+    "extra_assignee_types",
+    "related_unit_id", "pull_from_units", "pulled_station_ids",
 )
 # The versioned fields deciding which days a station is active; a change to
 # any of them can't take effect in a past month.
@@ -34,6 +38,20 @@ class StationValidationError(Exception):
         self.code = code
         self.message = message
         super().__init__(message)
+
+
+# A nurtured unit's external on-call physicians: only ever an extra kind of staff of a station (stored in its JSON
+# extra_assignee_types), never its own type — which the station_assignee_type column doesn't have.
+EXTERNAL_ASSIGNEE_TYPE = "external"
+
+
+def _type_value(assignee_type: Any) -> str:
+    return getattr(assignee_type, "value", assignee_type)
+
+
+def normalize_assignee_refs(refs: list) -> list[dict]:
+    """Extra kinds of staff as stored: plain JSON, so they compare with the stored ones."""
+    return [{"type": _type_value(ref.type), "additional_staff_type_id": ref.additional_staff_type_id} for ref in refs]
 
 
 def global_config(station: Station) -> dict:
@@ -111,14 +129,30 @@ class StationService:
                 "prefer_day_before_on_call requires at least one mapped on-call station",
             )
 
-    def _validate_assignee_type(self, config: dict, on_call_station_ids: list[int]) -> None:
+    def _validate_assignee_type(
+        self, unit_id: UUID, config: dict, on_call_station_ids: list[int], current_type: Optional[str] = None,
+    ) -> None:
         """The rules the generators place residents by (default station,
         secondary stations, certifications, on-call links) mean nothing on a
-        station of any other staff."""
+        station of any other staff. External physicians, as the station's own
+        type too, only in a unit that has them (or a station that already is theirs).
+        Neither sending residents to another unit nor pulling them from one
+        means anything on a station of any other staff."""
+        if (
+            _type_value(config["assignee_type"]) == EXTERNAL_ASSIGNEE_TYPE
+            and current_type != EXTERNAL_ASSIGNEE_TYPE
+            and not self._has_external_physicians(unit_id, None)
+        ):
+            raise StationValidationError(
+                "external_assignee_type_not_supported", "Only a nurtured unit has external physicians",
+            )
         if config["assignee_type"] == StationAssigneeType.RESIDENT:
             return
         resident_rules = [
-            name for name in ("is_default", "is_secondary", "certification_id", "prefer_day_before_on_call") if config.get(name)
+            name for name in (
+                "is_default", "is_secondary", "certification_id", "prefer_day_before_on_call", "related_unit_id",
+                "pull_from_units",
+            ) if config.get(name)
         ]
         if on_call_station_ids:
             resident_rules.append("on_call_station_ids")
@@ -140,6 +174,42 @@ class StationService:
         if type_id != current_type_id and not self.additional_type_service.exists(type_id, unit_id):
             raise StationValidationError("additional_staff_type_not_found", "The staff type doesn't exist in this unit")
 
+    def _has_external_physicians(self, unit_id: UUID, current: Optional[list]) -> bool:
+        """Whether the unit's stations may take its external on-call physicians: a nurtured unit's — or a station that
+        already does, kept as it is."""
+        if any(ref.get("type") == EXTERNAL_ASSIGNEE_TYPE for ref in current or []):
+            return True
+        unit = self.unit_service.get_unit_details(unit_id)
+        return bool(unit and unit.get("is_nurtured"))
+
+    def _validate_extra_assignee_types(self, unit_id: UUID, config: dict, current: Optional[list] = None) -> None:
+        """Each extra kind of staff once, not the station's own, never residents (only the own type can be), a unit's own
+        type only as "additional" and existing in the unit (or already on the station, even if deleted since)."""
+        own = (_type_value(config["assignee_type"]), config.get("additional_staff_type_id"))
+        current_type_ids = {ref.get("additional_staff_type_id") for ref in current or []}
+        seen = set()
+        for ref in config.get("extra_assignee_types") or []:
+            key = (_type_value(ref["type"]), ref.get("additional_staff_type_id"))
+            if key[0] == StationAssigneeType.RESIDENT.value:
+                raise StationValidationError(
+                    "extra_assignee_type_resident", "Residents can only be a station's own type, not an extra one",
+                )
+            if key == own or key in seen:
+                raise StationValidationError("extra_assignee_type_duplicate", "Each kind of staff can be chosen only once")
+            seen.add(key)
+            if key[0] == EXTERNAL_ASSIGNEE_TYPE and not self._has_external_physicians(unit_id, current):
+                raise StationValidationError(
+                    "external_assignee_type_not_supported", "Only a nurtured unit has external physicians",
+                )
+            if key[1] is None:
+                continue
+            if key[0] != StationAssigneeType.ADDITIONAL.value:
+                raise StationValidationError(
+                    "additional_staff_type_not_allowed", "Only additional staff can be of one of the unit's own staff types",
+                )
+            if key[1] not in current_type_ids and not self.additional_type_service.exists(key[1], unit_id):
+                raise StationValidationError("additional_staff_type_not_found", "The staff type doesn't exist in this unit")
+
     def _validate_secondary_to(
         self, unit_id: UUID, station_id: Optional[int], is_secondary: bool, secondary_to: list[int],
     ) -> None:
@@ -159,6 +229,45 @@ class StationService:
         if any(station.assignee_type != StationAssigneeType.RESIDENT for station in found.values()):
             raise StationValidationError(
                 "station_secondary_to_not_residents", "A station can only be secondary to residents' stations",
+            )
+
+    def _get_nurtured_unit_ids(self, unit_id: UUID) -> set[UUID]:
+        """The active nurtured units of the unit's division."""
+        unit = self.unit_service.get_unit_details(unit_id)
+        if not unit:
+            raise ValueError("Unit not found")
+        return self.unit_service.get_active_nurtured_unit_ids(unit["division_id"])
+
+    def _validate_related_unit(self, unit_id: UUID, related_unit_id: Optional[UUID]) -> None:
+        """Residents are sent to another unit of the division, a nurtured one: only those pull them."""
+        if related_unit_id is None:
+            return
+        if related_unit_id not in self._get_nurtured_unit_ids(unit_id) - {unit_id}:
+            raise StationValidationError(
+                "station_invalid_related_unit", "The related unit must be another active nurtured unit of the division",
+            )
+
+    def _validate_pull_from_units(self, unit_id: UUID, config: dict, current_station_ids: list[int]) -> None:
+        """A pulling station belongs to a nurtured unit and takes its staff from other units' stations related to it,
+        so nothing else may fill it. `current_station_ids`: those it already pulls from, kept even when their unit no
+        longer relates them (they then send no one)."""
+        if not config["pull_from_units"]:
+            return
+        if unit_id not in self._get_nurtured_unit_ids(unit_id):
+            raise StationValidationError("station_pull_not_supported", "Only a nurtured unit's station can pull from other units")
+        conflicting = [name for name in ("include_in_generation", "is_default", "is_secondary") if config.get(name)]
+        if conflicting:
+            raise StationValidationError(
+                "station_pull_conflicting_rules", f"A station pulled from other units can't have: {', '.join(conflicting)}",
+            )
+        if not config["pulled_station_ids"]:
+            raise StationValidationError(
+                "station_pulled_stations_required", "A station pulled from other units needs at least one connected station",
+            )
+        added = set(config["pulled_station_ids"]) - set(current_station_ids)
+        if added and added - {row.id for row in self.repository.get_related_stations(unit_id)}:
+            raise StationValidationError(
+                "station_pulled_station_not_related", "One or more connected stations aren't related to this unit",
             )
 
     def _validate_recurrence_not_in_past(self, changed: dict, effective_from: Optional[date]) -> None:
@@ -221,19 +330,37 @@ class StationService:
     def get_unit_versions(self, unit_id: UUID) -> dict[int, list[StationVersion]]:
         return self.repository.get_unit_versions(unit_id)
 
+    def get_versions(self, station_ids: list[int]) -> dict[int, list[StationVersion]]:
+        return self.repository.get_versions(station_ids)
+
+    def get_unit_ids(self, station_ids: list[int]) -> dict[int, UUID]:
+        return self.repository.get_unit_ids(station_ids)
+
+    def get_related_stations(self, unit_id: UUID) -> list[RelatedStationResponse]:
+        """The other units' stations a nurtured unit's station can pull from."""
+        return [RelatedStationResponse.model_validate(row) for row in self.repository.get_related_stations(unit_id)]
+
     def get_on_call_station_ids(self, station_ids: list[int]) -> dict[int, list[int]]:
         return self.repository.get_on_call_station_ids(station_ids)
 
     def create_station(self, data: StationCreate, created_by: Optional[UUID]) -> StationResponse:
         self._validate_on_call_station_ids(data.unit_id, data.on_call_station_ids)
         self._validate_prefer_day_before_on_call(data.prefer_day_before_on_call, data.on_call_station_ids)
-        self._validate_assignee_type(data.model_dump(), data.on_call_station_ids)
+        self._validate_assignee_type(data.unit_id, data.model_dump(), data.on_call_station_ids)
         self._validate_additional_staff_type(data.unit_id, data.model_dump())
+        self._validate_extra_assignee_types(data.unit_id, data.model_dump(mode="json"))
         if not data.is_secondary:
             data = data.model_copy(update={"secondary_to": []})
         self._validate_secondary_to(data.unit_id, None, data.is_secondary, data.secondary_to)
+        self._validate_related_unit(data.unit_id, data.related_unit_id)
+        if not data.pull_from_units:
+            data = data.model_copy(update={"pulled_station_ids": []})
+        self._validate_pull_from_units(data.unit_id, data.model_dump(), [])
         station = self.repository.add_station(
-            data.unit_id, data.model_dump(exclude={"unit_id", "on_call_station_ids", "effective_from"}),
+            data.unit_id, {
+                **data.model_dump(exclude={"unit_id", "on_call_station_ids", "effective_from"}),
+                "extra_assignee_types": normalize_assignee_refs(data.extra_assignee_types),
+            },
         )
         self.repository.write_version(station, data.effective_from, versioned_config(station), created_by)
         if data.is_default:
@@ -251,6 +378,8 @@ class StationService:
         if not station:
             raise ValueError("Station not found")
         sent = data.model_dump(exclude_unset=True, exclude={"on_call_station_ids", "effective_from"})
+        if "extra_assignee_types" in sent:
+            sent["extra_assignee_types"] = normalize_assignee_refs(data.extra_assignee_types or [])
         versions = self.repository.get_versions([station.id]).get(station.id, [])
         base = version_in_effect(versions, data.effective_from or date.today()) or (versions[0] if versions else None)
         base_config = versioned_config(base) if base else versioned_config(station)
@@ -270,6 +399,18 @@ class StationService:
         else:
             changed.pop("secondary_to", None)
         self._validate_secondary_to(unit_id, station.id, bool(is_secondary), secondary_to)
+        # pulled_station_ids only means something on a station pulled from other units.
+        base_pulled_ids = base_config.get("pulled_station_ids") or []
+        pulls = changed.get("pull_from_units", base_config.get("pull_from_units"))
+        pulled_ids = (changed.get("pulled_station_ids", base_pulled_ids) or []) if pulls else []
+        if pulled_ids != base_pulled_ids:
+            changed["pulled_station_ids"] = pulled_ids
+        else:
+            changed.pop("pulled_station_ids", None)
+        if "related_unit_id" in changed:
+            self._validate_related_unit(unit_id, changed["related_unit_id"])
+        if changed:
+            self._validate_pull_from_units(unit_id, {**base_config, **changed}, base_pulled_ids)
         if changed and data.effective_from is None:
             raise StationValidationError(
                 "station_effective_from_required", "effective_from is required when changing a versioned station field",
@@ -282,8 +423,11 @@ class StationService:
         )
         self._validate_on_call_station_ids(unit_id, data.on_call_station_ids)
         self._validate_prefer_day_before_on_call(changed.get("prefer_day_before_on_call", base_config["prefer_day_before_on_call"]), on_call_ids)
-        self._validate_assignee_type({**base_config, **changed}, on_call_ids)
+        self._validate_assignee_type(
+            unit_id, {**base_config, **changed}, on_call_ids, _type_value(base_config["assignee_type"]),
+        )
         self._validate_additional_staff_type(unit_id, {**base_config, **changed}, base_config.get("additional_staff_type_id"))
+        self._validate_extra_assignee_types(unit_id, {**base_config, **changed}, base_config.get("extra_assignee_types"))
 
         self.repository.apply_fields(station, {k: v for k, v in sent.items() if k in GLOBAL_STATION_FIELDS})
         if changed and data.effective_from is not None:  # always set when changed: checked above

@@ -46,7 +46,11 @@ class AdditionalStaffTypeRepository:
         for versions in StationRepository(self.db).get_versions(station_ids).values():
             current = version_in_effect(versions, today)
             relevant = [v for v in versions if v.effective_from > today] + ([current] if current else [])
-            if any(v.additional_staff_type_id == type_id for v in relevant):
+            if any(
+                v.additional_staff_type_id == type_id
+                or any(ref.get("additional_staff_type_id") == type_id for ref in v.extra_assignee_types or [])
+                for v in relevant
+            ):
                 return True
         return False
 

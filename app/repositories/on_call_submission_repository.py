@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from uuid import UUID
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models.models import StaffMemberOnCallSubmission
@@ -52,12 +53,14 @@ class OnCallSubmissionRepository:
         ).all()
 
     def get_submitted_ids(self, unit_id: UUID, month: str) -> tuple[set[UUID], set[UUID]]:
-        """(staff member ids, external physician ids) that submitted this month."""
+        """(staff member ids, external physician ids) that submitted this month — not those with only what an admin
+        added for them."""
         rows = self.db.query(
             StaffMemberOnCallSubmission.staff_member_id, StaffMemberOnCallSubmission.external_physician_id,
         ).filter(
             StaffMemberOnCallSubmission.unit_id == unit_id,
             StaffMemberOnCallSubmission.month == month,
+            or_(StaffMemberOnCallSubmission.date.isnot(None), StaffMemberOnCallSubmission.added_by_admin.is_(False)),
         ).distinct().all()
         staff_ids = {staff_id for staff_id, _ in rows if staff_id is not None}
         external_ids = {external_id for _, external_id in rows if external_id is not None}
@@ -92,6 +95,7 @@ class OnCallSubmissionRepository:
                 if comment_row is None:
                     comment_row = new_row(None)
                 comment_row.comment = entry.comment or None
+                comment_row.preferred_shift_count = entry.preferred_shift_count
                 continue
 
             seen_dates.add(entry.date)
@@ -110,6 +114,8 @@ class OnCallSubmissionRepository:
 
         if comment_row is None:
             comment_row = new_row(None)
+        # Their own submission now, even if an admin added the row.
+        comment_row.added_by_admin = False
         comment_row.submitted_empty = submitted_empty
         results.append(comment_row)
 
@@ -119,3 +125,42 @@ class OnCallSubmissionRepository:
 
         self.db.commit()
         return results
+
+    def update_comments(
+        self, unit_id: UUID, submitter: OnCallSubmitter, month: str, general_comment: Optional[str],
+        preferred_shift_count: Optional[int], dated_comments: dict,
+    ) -> List[StaffMemberOnCallSubmission]:
+        """Sets the submitter's general comment and preferred number of shifts, and the comments of the given dates
+        they have an entry for. For a submitter who hasn't submitted this month, adds their general row marked as
+        added by an admin, which isn't a submission — and removes it once emptied. Returns the month's rows."""
+        rows = self.get_by_submitter_month(unit_id, submitter, month)
+        general_row = next((row for row in rows if row.date is None), None)
+        general_comment = general_comment or None
+        is_empty = general_comment is None and preferred_shift_count is None
+        now = datetime.now(timezone.utc)
+
+        if general_row is not None and general_row.added_by_admin and is_empty:
+            self.db.delete(general_row)
+            rows = [row for row in rows if row is not general_row]
+        elif general_row is None and not is_empty:
+            general_row = StaffMemberOnCallSubmission(
+                unit_id=unit_id,
+                staff_member_id=submitter.staff_member_id,
+                external_physician_id=submitter.external_physician_id,
+                month=month,
+                date=None,
+                added_by_admin=True,
+            )
+            self.db.add(general_row)
+            rows = [general_row, *rows]
+        if general_row is not None and general_row in rows:
+            general_row.comment = general_comment
+            general_row.preferred_shift_count = preferred_shift_count
+            general_row.updated_at = now
+
+        for row in rows:
+            if row.date is not None and row.date in dated_comments:
+                row.comment = dated_comments[row.date] or None
+                row.updated_at = now
+        self.db.commit()
+        return rows

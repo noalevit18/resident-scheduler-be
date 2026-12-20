@@ -213,10 +213,11 @@ def test_a_rotations_share_of_a_days_on_call_residents_is_by_its_size() -> None:
 
 
 def test_a_want_blocked_by_a_hard_rule_is_reported() -> None:
-    wants = resident(preferences={DEC[0]: 2, DEC[1]: 2})
-    result = run([wants], [slot(DEC[0]), slot(DEC[1])], days=DEC[:3])
-    assert len(days_of(result, wants.id)) == 1
-    assert len(result.unhonored_wants) == 1
+    """Only they can fill Dec 1: never two days in a row, so they can't have Dec 2, which they want."""
+    wants, other = resident(preferences={DEC[1]: 2}), resident(preferences={DEC[0]: -2})
+    result = run([wants, other], [slot(DEC[0]), slot(DEC[1])], days=DEC[:3])
+    assert days_of(result, wants.id) == [DEC[0]]
+    assert [(entry.resident_id, entry.date) for entry in result.unhonored_wants] == [(wants.id, DEC[1])]
 
 
 def test_shifts_are_spread_evenly_and_stations_varied() -> None:
@@ -510,6 +511,7 @@ class FakeVersion:
     active_on_half_day: bool = False
     optional: bool = False
     is_secondary: bool = False
+    pull_from_units: bool = False
     min_staff_members: Optional[int] = 2
     min_staff_on_half_day: Optional[int] = 1
     min_staff_on_sabbatical: Optional[int] = None
@@ -641,28 +643,48 @@ def test_phases_out_of_time_are_reported_as_skipped(monkeypatch: pytest.MonkeyPa
 BOTH_STATIONS = frozenset({STATION, OTHER_STATION})
 
 
-def test_residents_get_the_stations_preferred_for_them() -> None:
+def test_residents_take_only_the_stations_preferred_for_them() -> None:
     prefers = replace(resident(stations=BOTH_STATIONS), preferred_station_ids=frozenset({OTHER_STATION}))
     anyone = resident(stations=BOTH_STATIONS)
     days = DEC[:12:3]
     result = run([prefers, anyone], [slot(day, station) for day in days for station in BOTH_STATIONS], days=DEC[:12])
     assert result.unfilled_slots == []
+    assert station_counts(result, [prefers, anyone], STATION) == [0, 4]
     assert station_counts(result, [prefers, anyone], OTHER_STATION) == [4, 0]
 
 
-def test_a_preferred_station_never_costs_a_filled_slot_a_want_or_an_even_share() -> None:
+def test_a_preferred_station_is_kept_even_at_the_cost_of_a_want_or_an_unfilled_slot() -> None:
     prefers = replace(
         resident(stations=BOTH_STATIONS, preferences={DEC[0]: 2}), preferred_station_ids=frozenset({OTHER_STATION}),
     )
-    other = resident(stations=BOTH_STATIONS)
-    # Dec 1, wanted, has only the station that isn't preferred, and the other day goes to whoever has no shift yet.
-    result = run([prefers, other], [slot(DEC[0]), slot(DEC[3], OTHER_STATION)], days=DEC[:5])
+    # Dec 1, wanted, has only the station that isn't preferred.
+    result = run([prefers], [slot(DEC[0])], days=DEC[:3])
+    assert result.shifts == []
+    assert [entry.slot.date for entry in result.unfilled_slots] == [DEC[0]]
+    assert [entry.date for entry in result.wants_without_slot] == [DEC[0]]
+
+
+def test_a_resident_preferred_for_no_station_their_unit_populates_is_idle() -> None:
+    prefers = replace(resident(stations=BOTH_STATIONS), preferred_station_ids=frozenset({OTHER_STATION}))
+    result = run([prefers, resident()], [slot(DEC[0])], days=DEC[:2])
+    assert [(entry.resident_id, entry.reason.value) for entry in result.idle_residents] == [
+        (prefers.id, "no_eligible_station"),
+    ]
+
+
+def test_preferred_stations_dont_draw_the_extra_shifts_to_whoever_has_them() -> None:
+    """Preferred stations are a rule, not a reward: rewarding each shift in them drew shifts to whoever had one, all
+    of them when the solver ran out of time for the even totals."""
+    prefers = [replace(resident(stations=BOTH_STATIONS), preferred_station_ids=frozenset({OTHER_STATION})) for _ in range(2)]
+    others = [resident(stations=BOTH_STATIONS) for _ in range(4)]
+    days = DEC[:21:3]
+    result = run(prefers + others, [slot(day, station) for day in days for station in BOTH_STATIONS], days=DEC[:21])
     assert result.unfilled_slots == []
-    assert days_of(result, prefers.id) == [DEC[0]]
-    assert days_of(result, other.id) == [DEC[3]]
+    totals = [len(days_of(result, member.id)) for member in prefers + others]
+    assert max(totals) - min(totals) <= 1
 
 
-def test_without_preferred_stations_their_phase_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_preferred_shift_counts_their_phase_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
     phases: list[Phase] = []
     original = OnCallModel.run
 
@@ -672,4 +694,79 @@ def test_without_preferred_stations_their_phase_is_left_out(monkeypatch: pytest.
 
     monkeypatch.setattr(OnCallModel, "run", spy)
     run([resident(), resident()], [slot(DEC[0])], days=DEC[:3])
-    assert Phase.PREFERRED_STATIONS not in phases
+    assert Phase.SHIFT_COUNTS not in phases
+
+
+# --- Preferred number of shifts ---
+
+def test_a_resident_gets_the_number_of_shifts_preferred_for_them() -> None:
+    fewer = replace(resident(), preferred_shift_count=3)
+    others = [resident() for _ in range(2)]
+    days = DEC[:24:2]  # 12 shifts: 4 each on average, but the one preferred for 3
+    result = run([fewer, *others], [slot(day) for day in days], days=DEC[:24])
+    assert len(days_of(result, fewer.id)) == 3
+    assert sorted(len(days_of(result, other.id)) for other in others) == [4, 5]
+    assert result.shift_count_misses == []
+
+
+def test_a_preferred_number_of_shifts_far_below_the_average_is_ignored() -> None:
+    fewer = replace(resident(), preferred_shift_count=2)  # below ⅔ of the average 4
+    others = [resident() for _ in range(2)]
+    days = DEC[:24:2]
+    result = run([fewer, *others], [slot(day) for day in days], days=DEC[:24])
+    assert sorted(len(days_of(result, member.id)) for member in [fewer, *others]) == [4, 4, 4]
+    # Ignored, so not a miss either.
+    assert result.shift_count_misses == []
+
+
+def test_a_preferred_number_of_shifts_counts_the_current_ones_and_a_miss_is_reported() -> None:
+    more = replace(resident(), preferred_shift_count=5)
+    # Already on call Dec 1; only two more slots there to take.
+    result = run(
+        [more, resident()], [slot(DEC[4]), slot(DEC[8])], days=DEC[:10], on_call_days={more.id: {DEC[0]}},
+    )
+    assert days_of(result, more.id) == [DEC[4], DEC[8]]
+    assert [(miss.resident_id, miss.preferred, miss.given) for miss in result.shift_count_misses] == [(more.id, 5, 3)]
+
+
+def test_a_want_comes_before_the_preferred_number_of_shifts() -> None:
+    # 3 shifts for 2: 1.5 on average, so 1 is weighed — but both wanted days come first.
+    one = replace(resident(preferences={DEC[0]: 2, DEC[4]: 2}), preferred_shift_count=1)
+    result = run([one, resident()], [slot(DEC[0]), slot(DEC[2]), slot(DEC[4])], days=DEC[:6])
+    assert days_of(result, one.id) == [DEC[0], DEC[4]]
+    assert [(miss.preferred, miss.given) for miss in result.shift_count_misses] == [(1, 2)]
+
+
+# --- Wanted days next to each other ---
+
+def test_wanted_days_in_a_row_are_honored_by_one_of_them_without_a_sandwich() -> None:
+    """Dec 2-4 wanted: Dec 3 honors all three; Dec 2 and 4 would honor no more, and make a sandwich."""
+    wants = resident(preferences={DEC[1]: 2, DEC[2]: 2, DEC[3]: 2})
+    result = run([wants, resident(), resident()], [slot(day) for day in DEC[1:4]], days=DEC[:5])
+    assert result.unfilled_slots == []
+    assert days_of(result, wants.id) == [DEC[2]]
+    assert result.sandwich_days == [] and result.unhonored_wants == []
+
+
+def test_a_wanted_day_next_to_one_taken_is_not_reported_unhonored() -> None:
+    wants = resident(preferences={DEC[1]: 2, DEC[2]: 1})
+    result = run([wants], [slot(DEC[1]), slot(DEC[2])], days=DEC[:4])
+    assert days_of(result, wants.id) == [DEC[1]]
+    assert result.unhonored_wants == []
+
+
+def test_wanted_days_far_enough_apart_in_a_long_run_are_all_given() -> None:
+    """Dec 2-5 wanted: Dec 2 and 5 honor all four without a sandwich."""
+    wants = resident(preferences={day: 2 for day in DEC[1:5]})
+    result = run([wants, resident(), resident()], [slot(day) for day in DEC[1:5]], days=DEC[:6])
+    assert days_of(result, wants.id) == [DEC[1], DEC[4]]
+    assert result.sandwich_days == []
+
+
+def test_a_wanted_run_still_wins_a_contested_day_only_by_its_own_wants() -> None:
+    """Both want Dec 3; the first also wants Dec 2, which they take, leaving Dec 3 to the other."""
+    run_wanter, single = resident(preferences={DEC[1]: 2, DEC[2]: 2}), resident(preferences={DEC[2]: 2})
+    result = run([run_wanter, single], [slot(DEC[1]), slot(DEC[2])], days=DEC[:4])
+    assert days_of(result, run_wanter.id) == [DEC[1]]
+    assert days_of(result, single.id) == [DEC[2]]
+    assert result.unhonored_wants == []

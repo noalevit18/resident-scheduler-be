@@ -35,6 +35,10 @@ WARD_STATION, NICU_STATION, ER_STATION = 1, 2, 3
 FULL = {uuid4(): WARD_STATION, uuid4(): WARD_STATION, uuid4(): WARD_STATION, uuid4(): NICU_STATION, uuid4(): NICU_STATION}
 NOTHING: dict[UUID, int] = {}
 
+# Every resident on call is active: none of their shifts is hidden.
+ALL_ACTIVE_STAFF: Any = SimpleNamespace(get_inactive_ids=lambda ids, month: set())
+NO_PHYSICIANS: Any = SimpleNamespace(get_by_ids=lambda ids, unit_id: {})
+
 
 class FakeShiftRepository:
     """Version 5 is the latest, a draft unless it's the `published` one; version 3 is an older one."""
@@ -86,7 +90,9 @@ def _client(
         bind_current_user: {},
         get_authorization_service: AuthorizationService(users, units, divisions),  # type: ignore[arg-type]
         get_unit_service: units,
-        get_on_call_shift_service: OnCallShiftService(FakeShiftRepository(published), None, None, None, versions),  # type: ignore[arg-type]
+        get_on_call_shift_service: OnCallShiftService(
+            FakeShiftRepository(published), None, ALL_ACTIVE_STAFF, NO_PHYSICIANS, versions,  # type: ignore[arg-type]
+        ),
         get_on_call_settings_service: settings,
         get_on_call_day_station_service: None,
         get_on_call_day_note_service: None,

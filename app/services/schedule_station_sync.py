@@ -38,9 +38,14 @@ def is_version_active_on_date(
         return False
 
     dow = js_day_of_week(day)
-    # A special date on a weekday follows the station's sabbatical / half-day
-    # flag; on Friday and Saturday the station's own weekend days still decide.
-    special_type = None if dow in (FRIDAY, SATURDAY) else special_dates.get(day)
+    # A special date follows the station's sabbatical / half-day flag: a sabbatical on any day but a Saturday (a
+    # holiday on a Friday is a holiday, not a Friday), a half day on a weekday. On a Saturday, and a half day on a
+    # Friday, the station's own weekend days still decide.
+    special_type = special_dates.get(day)
+    if special_type == SpecialDateType.SABBATICAL and dow == SATURDAY:
+        special_type = None
+    if special_type == SpecialDateType.PARTIAL_DAY and dow in (FRIDAY, SATURDAY):
+        special_type = None
     if special_type == SpecialDateType.SABBATICAL:
         return version.active_on_sabbatical
     if special_type == SpecialDateType.PARTIAL_DAY:

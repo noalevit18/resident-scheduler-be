@@ -235,8 +235,12 @@ def _shift_service(
     return OnCallShiftService(
         repo,  # type: ignore[arg-type]
         SimpleNamespace(get_by_ids=lambda ids, *args, **kwargs: {i: station for i in ids}),  # type: ignore[arg-type]
-        SimpleNamespace(get_unit_member_ids=lambda ids, unit_id: set(ids) & staff_ids),  # type: ignore[arg-type]
-        SimpleNamespace(get_unit_physician_ids=lambda ids, unit_id: set(ids) & external_ids),  # type: ignore[arg-type]
+        SimpleNamespace(  # type: ignore[arg-type]
+            get_unit_member_ids=lambda ids, unit_id: set(ids) & staff_ids, get_inactive_ids=lambda ids, month: set(),
+        ),
+        SimpleNamespace(  # type: ignore[arg-type]
+            get_unit_physician_ids=lambda ids, unit_id: set(ids) & external_ids, get_by_ids=lambda ids, unit_id: {},
+        ),
         versions or FakeVersionRepository(),  # type: ignore[arg-type]
     )
 

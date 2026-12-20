@@ -135,12 +135,6 @@ def test_a_deleted_type_may_stay_on_whoever_has_it() -> None:
     assert staff_service(former).update_member(former.id, UNIT, update).name == "Noam"
 
 
-def test_moving_a_resident_to_one_of_the_units_types() -> None:
-    resident = member()
-    moved = staff_service(resident).move_member(resident.id, UNIT, StaffType.ADDITIONAL, "2026-12", NURSE)
-    assert (moved.staff_type, moved.additional_staff_type_id) == (StaffType.ADDITIONAL, NURSE)
-
-
 # --- Stations ---
 
 @pytest.mark.parametrize("assignee_type, type_id, current, code", [

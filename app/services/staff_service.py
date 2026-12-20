@@ -79,6 +79,11 @@ class StaffService:
         attached to it: they work its schedule on those shifts' days, like the attached on-call residents."""
         return self.repository.get_attached_on_call_external_physicians(unit_id, month)
 
+    def get_pulled_members(self, unit_id: UUID, month: str) -> list[StaffMember]:
+        """The other units' staff members a nurtured unit's schedule may hold in `month` because its stations pull them
+        from their units' schedules."""
+        return self.repository.get_pulled_members(unit_id, month)
+
     def get_staff_member(self, member_id: UUID, unit_id: UUID):
         staff_member = self.repository.get_by_id(member_id, unit_id)
         if not staff_member:
@@ -97,10 +102,16 @@ class StaffService:
     def get_schedule_member_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
         """Which of `ids` the unit's schedule may hold in `month`: its members
         (get_unit_member_ids) and, in a nurtured unit, the residents on call
-        that month in an on-call station attached to it."""
+        that month in an on-call station attached to it, any active resident
+        of its nurturing units (an admin may place them by hand) and those its
+        stations pull from other units' schedules."""
         member_ids = self.get_unit_member_ids(ids, unit_id, month)
         others = [i for i in ids if i not in member_ids]
-        return member_ids | self.repository.get_attached_on_call_resident_ids(others, unit_id, month)
+        member_ids |= self.repository.get_attached_on_call_resident_ids(others, unit_id, month)
+        others = [i for i in others if i not in member_ids]
+        member_ids |= self.repository.get_nurturing_unit_resident_ids(others, unit_id, month)
+        others = [i for i in others if i not in member_ids]
+        return member_ids | self.repository.get_pulled_member_ids(others, unit_id, month)
 
     def is_logged_in_user_a_staff_member(self, unit_id: UUID, current_user: dict):
         """The logged-in user's resident record in the unit (only residents submit on-call constraints)."""
@@ -175,6 +186,15 @@ class StaffService:
         )
         return staff_member
 
+    def get_inactive_ids(self, member_ids: set[UUID], month: str) -> set[UUID]:
+        """Of these staff members (any type), those not active in `month`: archived by then, or not active yet."""
+        if not member_ids:
+            return set()
+        return {
+            member.id for member in self.repository.get_by_ids(member_ids)
+            if not is_active_in_month(member.active_since, member.archived_since, month)
+        }
+
     def get_members_units(self, member_ids: set[UUID]) -> set[UUID]:
         """The units of these staff members; raises when one of them doesn't exist."""
         members = self.repository.get_by_ids(member_ids)
@@ -191,6 +211,13 @@ class StaffService:
             len(station_ids_by_member), month, get_current_user_label(),
         )
 
+    def set_preferred_on_call_shift_count(self, month: str, shift_count_by_member: dict[UUID, Optional[int]]) -> None:
+        self.repository.set_preferred_on_call_shift_count(month, shift_count_by_member)
+        logger.info(
+            "Set the preferred number of on-call shifts of %d staff members (month=%s) by %s",
+            len(shift_count_by_member), month, get_current_user_label(),
+        )
+
     def _check_restorable(self, member: StaffMember, archived_since: Optional[str]) -> None:
         """Refuses to bring an archived member back (or archive them later) into months another record of the same
         person covers: moving someone archives one record and adds another, so restoring the first duplicates them."""
@@ -205,24 +232,6 @@ class StaffService:
                 raise StaffTypeError(
                     "staff_member_already_active", "This person already has another active staff record in the unit",
                 )
-
-    def move_member(
-        self, member_id: UUID, unit_id: UUID, staff_type: StaffType, month: str, additional_staff_type_id: Optional[int] = None,
-    ) -> StaffMember:
-        """Moves a resident to non-resident staff, or back, from `month` on. Earlier months — their schedules,
-        constraints and on-call shifts — keep the original record, archived from `month`."""
-        member = self.get_staff_member(member_id, unit_id)
-        if (staff_type == StaffType.RESIDENT) == (member.staff_type == StaffType.RESIDENT):
-            raise StaffTypeError("staff_move_same_group", "The staff member is already in this staff group")
-        if member.archived_since and member.archived_since <= month:
-            raise StaffTypeError("staff_member_archived", "An archived staff member can't be moved")
-        self._check_additional_type(staff_type, additional_staff_type_id, unit_id)
-        moved = self.repository.move(member, staff_type, month, additional_staff_type_id)
-        logger.info(
-            "Moved staff member %s to %s from %s (unit_id=%s) by %s",
-            member.name, staff_type.value, month, unit_id, get_current_user_label(),
-        )
-        return moved
 
     def delete_staff(self, member_id: UUID, unit_id: UUID):
         name = self.repository.delete(member_id, unit_id)

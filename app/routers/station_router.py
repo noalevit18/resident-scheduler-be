@@ -3,7 +3,7 @@ from fastapi.responses import JSONResponse
 from datetime import date
 from uuid import UUID
 
-from app.schemas.schemas import StationResponse, StationCreate, StationUpdate
+from app.schemas.schemas import RelatedStationResponse, StationResponse, StationCreate, StationUpdate
 from app.services.station_service import StationService, StationValidationError
 from app.services.schedule_service import ScheduleService
 from app.services.authorization_service import AuthorizationService
@@ -24,6 +24,20 @@ def get_stations(
     user = authz.get_logged_in_user_or_raise(current_user)
     authz.authorize_division_view(user, unit_id)
     return service.get_all_stations(unit_id, include_deleted)
+
+
+@router.get("/related", response_model=list[RelatedStationResponse])
+def get_related_stations(
+    unit_id: UUID,
+    service: StationService = Depends(get_station_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The division's other units' stations that send their residents to the unit. For the unit's admins only."""
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authz.authorize_unit(user, unit_id)
+    authz.require_admin_role(user)
+    return service.get_related_stations(unit_id)
 
 
 @router.post("", response_model=StationResponse)

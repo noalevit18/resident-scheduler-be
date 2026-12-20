@@ -66,6 +66,8 @@ class StationAssigneeType(str, enum.Enum):
     ATTENDING = "attending"
     INTERN = "intern"
     ADDITIONAL = "additional"
+    # A nurtured unit's external on-call physicians: a station's own type or an extra one.
+    EXTERNAL = "external"
 
 
 class SpecialDateType(str, enum.Enum):
@@ -318,6 +320,8 @@ OnCallStationRank = Annotated[int, Field(ge=1, le=5)]
 # {"YYYY-MM": {on_call_station_id: rank}} — JSON keys arrive as strings and are coerced to int.
 OnCallCertifications = Dict[int, OnCallStationRank]
 MonthOnCallCertifications = Dict[str, OnCallCertifications]
+# How many on-call shifts a month the generator best gives a resident (a month has at most 31 days).
+PreferredOnCallShiftCount = Annotated[int, Field(ge=0, le=31)]
 
 
 class Staff(SnakeCaseModel):
@@ -332,6 +336,7 @@ class Staff(SnakeCaseModel):
     month_certifications: Optional[Dict[str, List[int]]] = {}
     month_on_call_certifications: Optional[MonthOnCallCertifications] = {}
     month_preferred_on_call_stations: Optional[Dict[str, List[int]]] = {}
+    month_preferred_on_call_shift_count: Optional[Dict[str, PreferredOnCallShiftCount]] = {}
 
 
 class StaffCreate(Staff):
@@ -339,7 +344,7 @@ class StaffCreate(Staff):
 
 
 class StaffUpdate(SnakeCaseModel):
-    """`staff_type` can't turn a resident into another type or back (see StaffMove)."""
+    """`staff_type` can't turn a resident into another type or back."""
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     staff_type: Optional[StaffType] = None
     additional_staff_type_id: Optional[int] = None
@@ -350,6 +355,7 @@ class StaffUpdate(SnakeCaseModel):
     month_certifications: Optional[Dict[str, List[int]]] = None
     month_on_call_certifications: Optional[MonthOnCallCertifications] = None
     month_preferred_on_call_stations: Optional[Dict[str, List[int]]] = None
+    month_preferred_on_call_shift_count: Optional[Dict[str, PreferredOnCallShiftCount]] = None
 
 
 class PreferredOnCallStationsUpdate(SnakeCaseModel):
@@ -358,11 +364,10 @@ class PreferredOnCallStationsUpdate(SnakeCaseModel):
     station_ids_by_member: Dict[UUID, List[int]] = Field(..., min_length=1)
 
 
-class StaffMove(SnakeCaseModel):
-    """Moves a resident to non-resident staff, or back, from `month` on."""
-    staff_type: StaffType
-    additional_staff_type_id: Optional[int] = None
+class PreferredOnCallShiftCountUpdate(SnakeCaseModel):
+    """One month's preferred number of on-call shifts of several staff members, by staff member id (null: none)."""
     month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    shift_count_by_member: Dict[UUID, Optional[PreferredOnCallShiftCount]] = Field(..., min_length=1)
 
 
 class StaffResponse(Staff):
@@ -688,6 +693,12 @@ class OnCallGeneralSettingsResponse(SnakeCaseModel):
 # STATION SCHEMAS
 # ==========================================
 
+class StationAssigneeRef(SnakeCaseModel):
+    """A kind of staff: a built-in type, or — with `additional_staff_type_id` — one of the unit's own types."""
+    type: StationAssigneeType
+    additional_staff_type_id: Optional[int] = None
+
+
 class Station(SnakeCaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     is_default: bool = False
@@ -714,6 +725,13 @@ class Station(SnakeCaseModel):
     assignee_type: StationAssigneeType = StationAssigneeType.RESIDENT
     # One of the unit's own staff types; only with the type "additional".
     additional_staff_type_id: Optional[int] = None
+    # Other kinds of staff who may also staff the station (never residents: they're always the station's own type).
+    extra_assignee_types: List[StationAssigneeRef] = Field(default_factory=list)
+    # The nurtured unit the station sends its residents to.
+    related_unit_id: Optional[UUID] = None
+    # A nurtured unit's station populated from other units' stations (`pulled_station_ids`) related to the unit.
+    pull_from_units: bool = False
+    pulled_station_ids: List[int] = Field(default_factory=list)
 
 
 class StationCreate(Station):
@@ -723,9 +741,9 @@ class StationCreate(Station):
 
     @model_validator(mode="after")
     def default_include_in_generation(self) -> "StationCreate":
-        """Unless stated, only residents' stations are filled by the generator."""
+        """Unless stated, only residents' stations are filled by the generator, except those pulled from other units."""
         if "include_in_generation" not in self.model_fields_set:
-            self.include_in_generation = self.assignee_type == StationAssigneeType.RESIDENT
+            self.include_in_generation = self.assignee_type == StationAssigneeType.RESIDENT and not self.pull_from_units
         return self
 
 
@@ -762,6 +780,10 @@ class StationUpdate(SnakeCaseModel):
     prefer_day_before_on_call: Optional[bool] = None
     assignee_type: Optional[StationAssigneeType] = None
     additional_staff_type_id: Optional[int] = None
+    extra_assignee_types: Optional[List[StationAssigneeRef]] = None
+    related_unit_id: Optional[UUID] = None
+    pull_from_units: Optional[bool] = None
+    pulled_station_ids: Optional[List[int]] = None
     on_call_station_ids: Optional[List[int]] = None
     effective_from: Optional[date] = None
 
@@ -799,6 +821,16 @@ class StationResponse(Station):
     deleted_by: Optional[UUID] = None
     created_at: datetime
     updated_at: datetime
+
+
+class RelatedStationResponse(SnakeCaseModel):
+    """Another unit's station that sends its residents to the unit."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    unit_id: UUID
+    unit_name: str
 
 
 # ==========================================
@@ -877,6 +909,20 @@ class ScheduleHistoryResponse(SnakeCaseModel):
     on_call_version: Optional[int] = None
     created_at: datetime
     created_by: Optional[UUID] = None
+
+
+class PulledStationDay(SnakeCaseModel):
+    """Who the connected stations send to one of the unit's stations on a day. No one: none of them sends anybody."""
+    date: date
+    station_id: int
+    staff_member_ids: List[UUID] = Field(default_factory=list)
+
+
+class PulledAssignmentsResponse(SnakeCaseModel):
+    """What a nurtured unit's stations pull from the other units' published schedules of a month. A station's day is
+    left out when no connected unit has a published schedule. `unpublished_unit_ids`: the connected units without one."""
+    days: List[PulledStationDay] = Field(default_factory=list)
+    unpublished_unit_ids: List[UUID] = Field(default_factory=list)
 
 
 class MonthlyScheduleResponse(SnakeCaseModel):
@@ -1219,6 +1265,8 @@ class ConstraintUserComment(SnakeCaseModel):
 class ConstraintUserComments(SnakeCaseModel):
     staff_member_id: UUID
     comments: List[ConstraintUserComment]
+    # On-call only: the number of shifts the submitter would like this month, shown with their comments.
+    preferred_shift_count: Optional[int] = None
 
 
 class MonthlyConstraintsResponse(SnakeCaseModel):
@@ -1358,12 +1406,38 @@ class OnCallSubmissionEntry(SnakeCaseModel):
     preference: Optional[int] = Field(None, ge=MIN_ON_CALL_PREFERENCE, le=MAX_ON_CALL_PREFERENCE)
     constraint_type_id: Optional[int] = None
     comment: Optional[str] = Field(None, max_length=1024)
+    # The general row's only: the number of on-call shifts the submitter would like this month.
+    preferred_shift_count: Optional[PreferredOnCallShiftCount] = None
 
     @model_validator(mode="after")
     def _valid_value(self):
         _validate_on_call_value(self.constraint_type_id, self.preference, allow_empty=True)
         if self.date is None and (self.preference is not None or self.constraint_type_id is not None):
             raise ValueError("An on-call constraint needs a date")
+        if self.date is not None and self.preferred_shift_count is not None:
+            raise ValueError("The preferred number of shifts goes with the general comment (date=null)")
+        return self
+
+
+class OnCallDatedComment(SnakeCaseModel):
+    date: dt.date
+    comment: Optional[str] = Field(None, max_length=1024)
+
+
+class OnCallSubmissionCommentsUpdate(SnakeCaseModel):
+    """An admin's edit of a submitter's comments: exactly one of the two ids is set. `dated_comments` change only the
+    dates the submitter already has an entry for; a missing or empty comment clears it. For someone who hasn't
+    submitted, it adds their general comment and number of shifts without counting as their submission."""
+    staff_member_id: Optional[UUID] = None
+    external_physician_id: Optional[UUID] = None
+    general_comment: Optional[str] = Field(None, max_length=1024)
+    preferred_shift_count: Optional[PreferredOnCallShiftCount] = None
+    dated_comments: List[OnCallDatedComment] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _one_submitter(self):
+        if (self.staff_member_id is None) == (self.external_physician_id is None):
+            raise ValueError("Give exactly one of staff_member_id and external_physician_id")
         return self
 
 
@@ -1384,6 +1458,9 @@ class OnCallSubmissionResponse(SnakeCaseModel):
     preference: Optional[int] = None
     constraint_type_id: Optional[int] = None
     comment: Optional[str] = None
+    preferred_shift_count: Optional[int] = None
+    # Added by an admin for someone who hasn't submitted: not a submission.
+    added_by_admin: bool = False
     submitted_empty: bool = False
     created_at: datetime
     updated_at: datetime
@@ -1536,14 +1613,17 @@ class OnCallGenerationResident(SnakeCaseModel):
     """A resident (or external on-call physician) of the division as the page has them. `is_generated`: new shifts
     may be given to them (their unit is being generated); otherwise only their current shifts count.
     `eligible_station_ids`: the stations they may take — certified and covered by their
-    unit. `preferred_station_ids`: of those, the ones they're best given this month. `preferences`: their on-call scale
-    by date (2 = want, 1 = prefer, -1 = prefer not, -2 = can't; "can" omitted)."""
+    unit. `preferred_station_ids`: of those, the only ones the generator gives them this month (empty: any of them).
+    `preferred_shift_count`: how many shifts this month, the current ones included, they're best given (null: their fair
+    share). `preferences`: their on-call scale by date (2 = want, 1 = prefer, -1 = prefer not, -2 = can't; "can"
+    omitted)."""
     id: UUID
     unit_id: UUID
     is_external: bool = False
     is_generated: bool = True
     eligible_station_ids: List[int] = Field(default_factory=list)
     preferred_station_ids: List[int] = Field(default_factory=list)
+    preferred_shift_count: Optional[PreferredOnCallShiftCount] = None
     preferences: Dict[date, int] = Field(default_factory=dict)
 
     @field_validator("preferences")
@@ -1626,6 +1706,15 @@ class OnCallStaffingShortage(SnakeCaseModel):
     required: int
 
 
+class OnCallShiftCountMiss(SnakeCaseModel):
+    """A resident given another number of shifts this month (`given`, the current ones included) than the one preferred
+    for them."""
+    resident_id: UUID
+    unit_id: UUID
+    preferred: int
+    given: int
+
+
 class OnCallGenerationStatus(str, enum.Enum):
     OPTIMAL = "optimal"
     FEASIBLE = "feasible"
@@ -1643,6 +1732,7 @@ class OnCallGenerationResponse(SnakeCaseModel):
     daily_staffing_shortages: List[OnCallStaffingShortage] = Field(default_factory=list)
     nurtured_shortages: List[OnCallStaffingShortage] = Field(default_factory=list)
     idle_residents: List[OnCallIdleResident] = Field(default_factory=list)
+    shift_count_misses: List[OnCallShiftCountMiss] = Field(default_factory=list)
 
 
 # --- On-call replacements: who could take a single slot, with the fewest changes to the current shifts ---
