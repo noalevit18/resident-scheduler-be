@@ -41,6 +41,14 @@ class UnitRepository:
         )
         return {row.id for row in rows}
 
+    def get_active_nurtured_unit_ids(self, division_id: UUID) -> set[UUID]:
+        rows = (
+            self.db.query(Unit.id)
+            .filter(Unit.division_id == division_id, Unit.active.is_(True), Unit.is_nurtured.is_(True))
+            .all()
+        )
+        return {row.id for row in rows}
+
     def get_private_schedule_units(self, division_id: UUID) -> dict[UUID, set[UUID]]:
         """The division's regular (not nurtured) units in privacy mode -> the units permitted to view their daily
         schedule."""

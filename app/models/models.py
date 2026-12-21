@@ -435,6 +435,12 @@ class Station(Base):
     active_on_sabbatical: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     active_on_half_day: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     prefer_day_before_on_call: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    # The nurtured unit the station sends its residents to (e.g. a department's ER station).
+    related_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="SET NULL"))
+    # A nurtured unit's station staffed by whoever the other units' stations in `pulled_station_ids` (each related to
+    # the unit) send that day, pulled when the schedule is generated, instead of by the generator.
+    pull_from_units: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    pulled_station_ids: Mapped[List[int]] = mapped_column(ARRAY(Integer), default=list, server_default=text("'{}'"), nullable=False)
     assignee_type: Mapped[StationAssigneeType] = mapped_column(
         SQLEnum(StationAssigneeType, name="station_assignee_type"),
         default=StationAssigneeType.RESIDENT, server_default="RESIDENT", nullable=False,
@@ -489,6 +495,9 @@ class StationVersion(Base):
     active_on_sabbatical: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     active_on_half_day: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     prefer_day_before_on_call: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    related_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("units.id", ondelete="SET NULL"))
+    pull_from_units: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    pulled_station_ids: Mapped[List[int]] = mapped_column(ARRAY(Integer), default=list, server_default=text("'{}'"), nullable=False)
     assignee_type: Mapped[StationAssigneeType] = mapped_column(
         SQLEnum(StationAssigneeType, name="station_assignee_type", create_type=False),
         default=StationAssigneeType.RESIDENT, server_default="RESIDENT", nullable=False,

@@ -117,13 +117,14 @@ def daily_minimum(version: StationVersion, day: date, special_types: dict[date, 
 def mandatory_resident_stations(
     versions_by_station: dict[int, list[StationVersion]], day: date, special_types: dict[date, SpecialDateType],
 ) -> dict[int, StationVersion]:
-    """The stations that need residents that day, by id: those counted in the unit's minimum."""
+    """The stations that need residents that day, by id: those counted in the unit's minimum. A station pulled
+    from other units needs none of the unit's own."""
     stations: dict[int, StationVersion] = {}
     for station_id, versions in versions_by_station.items():
         version = version_in_effect(versions, day)
         if (
             version and version.assignee_type == StationAssigneeType.RESIDENT
-            and not version.optional and not version.is_secondary
+            and not version.optional and not version.is_secondary and not version.pull_from_units
             and is_version_active_on_date(version, day, special_types)
         ):
             stations[station_id] = version

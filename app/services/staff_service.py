@@ -79,6 +79,11 @@ class StaffService:
         attached to it: they work its schedule on those shifts' days, like the attached on-call residents."""
         return self.repository.get_attached_on_call_external_physicians(unit_id, month)
 
+    def get_pulled_members(self, unit_id: UUID, month: str) -> list[StaffMember]:
+        """The other units' staff members a nurtured unit's schedule may hold in `month` because its stations pull them
+        from their units' schedules."""
+        return self.repository.get_pulled_members(unit_id, month)
+
     def get_staff_member(self, member_id: UUID, unit_id: UUID):
         staff_member = self.repository.get_by_id(member_id, unit_id)
         if not staff_member:
@@ -97,13 +102,16 @@ class StaffService:
     def get_schedule_member_ids(self, ids: list[UUID], unit_id: UUID, month: str) -> set[UUID]:
         """Which of `ids` the unit's schedule may hold in `month`: its members
         (get_unit_member_ids) and, in a nurtured unit, the residents on call
-        that month in an on-call station attached to it and any active resident
-        of its nurturing units (an admin may place them by hand)."""
+        that month in an on-call station attached to it, any active resident
+        of its nurturing units (an admin may place them by hand) and those its
+        stations pull from other units' schedules."""
         member_ids = self.get_unit_member_ids(ids, unit_id, month)
         others = [i for i in ids if i not in member_ids]
-        attached = self.repository.get_attached_on_call_resident_ids(others, unit_id, month)
-        others = [i for i in others if i not in attached]
-        return member_ids | attached | self.repository.get_nurturing_unit_resident_ids(others, unit_id, month)
+        member_ids |= self.repository.get_attached_on_call_resident_ids(others, unit_id, month)
+        others = [i for i in others if i not in member_ids]
+        member_ids |= self.repository.get_nurturing_unit_resident_ids(others, unit_id, month)
+        others = [i for i in others if i not in member_ids]
+        return member_ids | self.repository.get_pulled_member_ids(others, unit_id, month)
 
     def is_logged_in_user_a_staff_member(self, unit_id: UUID, current_user: dict):
         """The logged-in user's resident record in the unit (only residents submit on-call constraints)."""

@@ -727,6 +727,11 @@ class Station(SnakeCaseModel):
     additional_staff_type_id: Optional[int] = None
     # Other kinds of staff who may also staff the station (never residents: they're always the station's own type).
     extra_assignee_types: List[StationAssigneeRef] = Field(default_factory=list)
+    # The nurtured unit the station sends its residents to.
+    related_unit_id: Optional[UUID] = None
+    # A nurtured unit's station populated from other units' stations (`pulled_station_ids`) related to the unit.
+    pull_from_units: bool = False
+    pulled_station_ids: List[int] = Field(default_factory=list)
 
 
 class StationCreate(Station):
@@ -736,9 +741,9 @@ class StationCreate(Station):
 
     @model_validator(mode="after")
     def default_include_in_generation(self) -> "StationCreate":
-        """Unless stated, only residents' stations are filled by the generator."""
+        """Unless stated, only residents' stations are filled by the generator, except those pulled from other units."""
         if "include_in_generation" not in self.model_fields_set:
-            self.include_in_generation = self.assignee_type == StationAssigneeType.RESIDENT
+            self.include_in_generation = self.assignee_type == StationAssigneeType.RESIDENT and not self.pull_from_units
         return self
 
 
@@ -776,6 +781,9 @@ class StationUpdate(SnakeCaseModel):
     assignee_type: Optional[StationAssigneeType] = None
     additional_staff_type_id: Optional[int] = None
     extra_assignee_types: Optional[List[StationAssigneeRef]] = None
+    related_unit_id: Optional[UUID] = None
+    pull_from_units: Optional[bool] = None
+    pulled_station_ids: Optional[List[int]] = None
     on_call_station_ids: Optional[List[int]] = None
     effective_from: Optional[date] = None
 
@@ -813,6 +821,16 @@ class StationResponse(Station):
     deleted_by: Optional[UUID] = None
     created_at: datetime
     updated_at: datetime
+
+
+class RelatedStationResponse(SnakeCaseModel):
+    """Another unit's station that sends its residents to the unit."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    unit_id: UUID
+    unit_name: str
 
 
 # ==========================================
@@ -891,6 +909,20 @@ class ScheduleHistoryResponse(SnakeCaseModel):
     on_call_version: Optional[int] = None
     created_at: datetime
     created_by: Optional[UUID] = None
+
+
+class PulledStationDay(SnakeCaseModel):
+    """Who the connected stations send to one of the unit's stations on a day. No one: none of them sends anybody."""
+    date: date
+    station_id: int
+    staff_member_ids: List[UUID] = Field(default_factory=list)
+
+
+class PulledAssignmentsResponse(SnakeCaseModel):
+    """What a nurtured unit's stations pull from the other units' published schedules of a month. A station's day is
+    left out when no connected unit has a published schedule. `unpublished_unit_ids`: the connected units without one."""
+    days: List[PulledStationDay] = Field(default_factory=list)
+    unpublished_unit_ids: List[UUID] = Field(default_factory=list)
 
 
 class MonthlyScheduleResponse(SnakeCaseModel):
