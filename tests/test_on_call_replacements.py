@@ -346,6 +346,9 @@ class Empty:
     def get_unit_versions(self, unit_id: UUID) -> dict:
         return {}
 
+    def get_on_call_station_ids(self, station_ids: list[int]) -> dict[int, list[int]]:
+        return {}
+
     def get_types_for_unit(self, unit_id: UUID, start: date, end: date) -> dict:
         return {}
 

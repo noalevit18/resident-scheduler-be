@@ -1,5 +1,6 @@
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from types import SimpleNamespace
 from typing import Optional
 from uuid import UUID, uuid4
 
@@ -278,7 +279,7 @@ def unit_days(result, unit_id: UUID, station_id: int = STATION) -> list[date]:
     return sorted(shift.date for shift in result.shifts if shift.unit_id == unit_id and shift.station_id == station_id)
 
 
-def test_a_priority_units_wants_in_its_turns_station_come_first_then_the_turns_are_even_between_units() -> None:
+def test_a_priority_units_wants_in_its_turns_station_come_first_then_the_turns_go_by_unit_size() -> None:
     days = DEC[:28]
     asked = [days[3], days[10], days[17]]
     nicu = [resident(unit_id=PRIORITY_UNIT, preferences={day: 2}) for day in asked]
@@ -288,11 +289,24 @@ def test_a_priority_units_wants_in_its_turns_station_come_first_then_the_turns_a
     result = run([*nicu, *big, *small], [turns_slot(day) for day in days], days=days, turns_station_ids=frozenset({STATION}))
     assert result.unfilled_slots == []
     assert unit_days(result, PRIORITY_UNIT) == asked
-    # The other 25 days, even between the turn units whatever their size; and so their weekend days (7 of 8).
-    big_days, small_days = unit_days(result, UNIT), unit_days(result, OTHER_UNIT)
-    assert abs(len(big_days) - len(small_days)) <= 1
-    weekend = weekend_days(days, {})
-    assert abs(sum(day in weekend for day in big_days) - sum(day in weekend for day in small_days)) <= 1
+    # The other 25 days, by how many residents of each turn unit can take them: 6 and 3.
+    assert len(unit_days(result, UNIT)) in (16, 17)
+    assert len(unit_days(result, OTHER_UNIT)) in (8, 9)
+
+
+def test_turns_between_units_go_by_how_many_residents_can_take_the_station() -> None:
+    """Units of the same size, with 2 and 3 residents who can take it: 26 days are 10 and 16, not 13 each."""
+    days = DEC[:26]
+    team = [resident(stations=frozenset({STATION, OTHER_STATION})) for _ in range(2)]
+    team += [resident(stations=frozenset({OTHER_STATION})) for _ in range(6)]
+    other = [resident(unit_id=OTHER_UNIT) for _ in range(3)]
+    other += [resident(unit_id=OTHER_UNIT, stations=frozenset({OTHER_STATION})) for _ in range(5)]
+    result = run([*team, *other], [turns_slot(day) for day in days], days=days, turns_station_ids=frozenset({STATION}))
+    assert result.unfilled_slots == []
+    assert len(unit_days(result, UNIT)) == 10
+    assert len(unit_days(result, OTHER_UNIT)) == 16
+    assert [len(days_of(result, member.id)) for member in team[:2]] == [5, 5]
+    assert sorted(len(days_of(result, member.id)) for member in other[:3]) == [5, 5, 6]
 
 
 def test_turns_between_units_count_the_days_they_already_have() -> None:
@@ -472,13 +486,41 @@ def test_only_a_blocking_constraint_takes_a_resident_out_of_the_daily_schedule()
     assert [(entry.available, entry.required) for entry in result.shortages] == [(2, 3)]
 
 
-def test_on_a_weekend_day_that_days_on_call_still_works_the_daily_schedule() -> None:
-    """Dec 4 is a Friday: its on-call resident works their shift's linked station."""
+def test_on_a_weekend_day_only_a_linked_stations_on_call_still_works_the_daily_schedule() -> None:
+    """Dec 4 is a Friday: its on-call resident works their shift's linked station, if it's one of the unit's."""
     home = [resident() for _ in range(2)]
     friday = date(2026, 12, 4)
-    rule = StaffingRule(UNIT, False, frozenset(r.id for r in home), {friday: 2})
-    result = run(home, [slot(friday)], days=[friday], staffing=[rule], shift_length_hours=21)
+
+    def shortages(linked: frozenset[int]) -> list[tuple[int, int]]:
+        rule = StaffingRule(UNIT, False, frozenset(r.id for r in home), {friday: 2}, {}, {friday: linked})
+        result = run(home, [slot(friday)], days=[friday], staffing=[rule], shift_length_hours=21)
+        return [(entry.available, entry.required) for entry in result.shortages]
+
+    assert shortages(frozenset({STATION})) == []
+    assert shortages(frozenset({OTHER_STATION})) == [(1, 2)]
+
+
+def test_a_current_weekend_shift_counts_by_its_station() -> None:
+    home = [resident() for _ in range(2)]
+    friday = date(2026, 12, 4)
+    rule = StaffingRule(UNIT, False, frozenset(r.id for r in home), {friday: 2}, {}, {friday: frozenset({STATION})})
+    for station_id, expected in ((STATION, []), (OTHER_STATION, [(1, 2)])):
+        result = solve(SolverInput(
+            days=[friday], residents=home, slots=[], on_call_days={home[0].id: {friday}},
+            weekend_days=frozenset({friday}), staffing=[rule], shift_length_hours=21,
+            fixed_station_ids={(home[0].id, friday): station_id},
+        ))
+        assert [(entry.available, entry.required) for entry in result.shortages] == expected
+
+
+def test_a_friday_on_call_goes_to_residents_the_daily_schedule_can_spare() -> None:
+    """The ICU needs both its residents on Friday, and its on-call isn't linked to it: others take the shift."""
+    icu, others = [resident() for _ in range(2)], [resident() for _ in range(2)]
+    friday = date(2026, 12, 4)
+    rule = StaffingRule(OTHER_UNIT, False, frozenset(r.id for r in icu), {friday: 2})
+    result = run([*icu, *others], [slot(friday)], days=[friday], staffing=[rule], shift_length_hours=21)
     assert result.shortages == []
+    assert result.shifts[0].resident_id in {r.id for r in others}
 
 
 def test_a_short_shift_also_takes_the_resident_out_of_that_days_schedule() -> None:
@@ -597,6 +639,9 @@ def test_every_unit_needs_its_stations_minimum_and_a_nurtured_one_also_its_rotat
         def get_unit_versions(self, unit_id: UUID) -> dict:
             return {1: [FakeVersion(active_days=[0, 1, 2, 3, 4, 5, 6], min_staff_members=1)]}
 
+        def get_on_call_station_ids(self, station_ids: list[int]) -> dict[int, list[int]]:
+            return {1: [11]}
+
     service = OnCallGenerationService(Repository(), None, None, Stations(), None)  # type: ignore[arg-type]
     units = [GenerationUnit(home_unit, False, None), GenerationUnit(icu, True, 1)]
     rules = service._staffing_rules(uuid4(), "2026-12", units, DEC[:7], {})
@@ -608,6 +653,32 @@ def test_every_unit_needs_its_stations_minimum_and_a_nurtured_one_also_its_rotat
     # The rotational minimum skips the weekend; the stations' doesn't.
     assert date(2026, 12, 5) in by_kind[(icu, False)].required_by_date
     assert date(2026, 12, 5) not in by_kind[(icu, True)].required_by_date
+    # On weekend days, the on-call stations linked to the working stations.
+    assert by_kind[(icu, False)].linked_station_ids_by_date == {day: frozenset({11}) for day in DEC[3:5]}
+
+
+def test_the_rosters_daily_staffing_leaves_out_the_rotational_minimum() -> None:
+    unit_id, member = uuid4(), uuid4()
+    station_rule = StaffingRule(unit_id, False, frozenset({member}), {DEC[3]: 3}, {}, {DEC[3]: frozenset({11})})
+    rotational_rule = StaffingRule(unit_id, True, frozenset({member}), {DEC[0]: 1})
+
+    class Repository:
+        def residents_units(self, division_id: UUID) -> list[GenerationUnit]:
+            return [GenerationUnit(unit_id, True, 1)]
+
+    class Settings:
+        def get_general_settings(self, division_id: UUID) -> SimpleNamespace:
+            return SimpleNamespace(shift_length_hours=26)
+
+    class SpecialDates:
+        def get_types_for_unit(self, unit_id: UUID, start: date, end: date) -> dict:
+            return {}
+
+    service = OnCallGenerationService(Repository(), Settings(), None, None, SpecialDates())  # type: ignore[arg-type]
+    service._staffing_rules = lambda *args: [station_rule, rotational_rule]  # type: ignore[method-assign]
+    [unit] = service.get_daily_staffing(uuid4(), "2026-12").units
+    assert (unit.unit_id, unit.required_by_date) == (unit_id, {DEC[3]: 3})
+    assert unit.linked_on_call_station_ids_by_date == {DEC[3]: [11]}
 
 
 def test_solver_workers_and_time_limit_come_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,6 +1,7 @@
 import logging
 from collections import defaultdict
 from datetime import date, timedelta
+from typing import Optional
 from uuid import UUID
 
 from app.context import get_current_user_label
@@ -113,22 +114,31 @@ def daily_minimum(version: StationVersion, day: date, special_types: dict[date, 
     return regular
 
 
+def mandatory_resident_stations(
+    versions_by_station: dict[int, list[StationVersion]], day: date, special_types: dict[date, SpecialDateType],
+) -> dict[int, StationVersion]:
+    """The stations that need residents that day, by id: those counted in the unit's minimum. A station pulled
+    from other units needs none of the unit's own."""
+    stations: dict[int, StationVersion] = {}
+    for station_id, versions in versions_by_station.items():
+        version = version_in_effect(versions, day)
+        if (
+            version and version.assignee_type == StationAssigneeType.RESIDENT
+            and not version.optional and not version.is_secondary and not version.pull_from_units
+            and is_version_active_on_date(version, day, special_types)
+        ):
+            stations[station_id] = version
+    return stations
+
+
 def required_daily_staff(
     versions_by_station: dict[int, list[StationVersion]], days: list[date], special_types: dict[date, SpecialDateType],
 ) -> dict[date, int]:
-    """The residents a unit's mandatory stations need each day, by their configuration. A station pulled from other
-    units needs none of the unit's own."""
+    """The residents a unit's mandatory stations need each day, by their configuration."""
     required: dict[date, int] = {}
     for day in days:
-        total = 0
-        for versions in versions_by_station.values():
-            version = version_in_effect(versions, day)
-            if (
-                version and version.assignee_type == StationAssigneeType.RESIDENT
-                and not version.optional and not version.is_secondary and not version.pull_from_units
-                and is_version_active_on_date(version, day, special_types)
-            ):
-                total += daily_minimum(version, day, special_types)
+        stations = mandatory_resident_stations(versions_by_station, day, special_types)
+        total = sum(daily_minimum(version, day, special_types) for version in stations.values())
         if total > 0:
             required[day] = total
     return required
@@ -194,11 +204,14 @@ class OnCallGenerationService:
     # --- Daily staffing ---
 
     def get_daily_staffing(self, division_id: UUID, month: str) -> OnCallDailyStaffingResponse:
-        """What every residents unit's daily schedule needs of its residents each day of the month."""
+        """What every residents unit's daily schedule needs of its residents each day of the month: its resident stations'
+        minimums only. A nurtured unit's rotational minimum is the generator's goal, not a need the roster is checked for."""
         units = self.repository.residents_units(division_id)
         days = month_days(month)
         special_types = self._special_types(units, days[0], days[-1])
-        rules = self._staffing_rules(division_id, month, units, days, special_types)
+        rules = [
+            rule for rule in self._staffing_rules(division_id, month, units, days, special_types) if not rule.is_nurtured
+        ]
         logger.info("Computed on-call daily staffing of %d units (division_id=%s, month=%s)", len(rules), division_id, month)
         return OnCallDailyStaffingResponse(
             shift_length_hours=self.settings_service.get_general_settings(division_id).shift_length_hours,
@@ -206,10 +219,12 @@ class OnCallGenerationService:
             units=[
                 OnCallUnitDailyStaffing(
                     unit_id=rule.unit_id,
-                    is_nurtured=rule.is_nurtured,
                     resident_ids=sorted(rule.resident_ids, key=str),
                     required_by_date=rule.required_by_date,
                     absent_by_date={day: sorted(ids, key=str) for day, ids in rule.absent_by_date.items()},
+                    linked_on_call_station_ids_by_date={
+                        day: sorted(ids) for day, ids in rule.linked_station_ids_by_date.items()
+                    },
                 )
                 for rule in rules
             ],
@@ -226,8 +241,9 @@ class OnCallGenerationService:
         special_types: dict[date, SpecialDateType],
     ) -> list[StaffingRule]:
         """Every unit: the residents working in it this month and its stations' daily need — a regular unit's own
-        residents (not rotating out), a nurtured unit's residents rotating into it and its own. A nurtured unit with a
-        rotational minimum also has that one: of the residents rotating into it, on the days it applies."""
+        residents (not rotating out), a nurtured unit's residents rotating into it and its own — and, on weekend days, the
+        on-call stations linked to those stations. A nurtured unit with a rotational minimum also has that one: of the
+        residents rotating into it, on the days it applies (never a weekend day)."""
         nurtured_by_rotation = self.repository.nurtured_unit_by_rotation(division_id)
         rotation_names = self.repository.rotation_names(division_id)
         # A rotating resident's constraints may sit in their home unit's calendar or the nurtured one's: any unit's.
@@ -245,19 +261,38 @@ class OnCallGenerationService:
                 if nurtured_unit_id is not None:
                     rotating_in[nurtured_unit_id].add(member.id)
 
-        def rule(unit_id: UUID, is_nurtured: bool, resident_ids: set[UUID], required: dict[date, int]) -> StaffingRule:
+        versions_by_unit = {unit.id: self.station_repository.get_unit_versions(unit.id) for unit in units}
+        on_call_station_ids = self.station_repository.get_on_call_station_ids(
+            [station_id for versions in versions_by_unit.values() for station_id in versions]
+        )
+
+        def linked_station_ids(unit_id: UUID) -> dict[date, frozenset[int]]:
+            linked = {
+                day: frozenset(
+                    on_call_station_id
+                    for station_id in mandatory_resident_stations(versions_by_unit[unit_id], day, special_types)
+                    for on_call_station_id in on_call_station_ids.get(station_id, [])
+                )
+                for day in weekend_days(days, special_types)
+            }
+            return {day: ids for day, ids in sorted(linked.items()) if ids}
+
+        def rule(
+            unit_id: UUID, is_nurtured: bool, resident_ids: set[UUID], required: dict[date, int],
+            linked: Optional[dict[date, frozenset[int]]] = None,
+        ) -> StaffingRule:
             absent = {
                 day: frozenset(blocked.get(day, set()) & resident_ids)
                 for day in required if blocked.get(day, set()) & resident_ids
             }
-            return StaffingRule(unit_id, is_nurtured, frozenset(resident_ids), required, absent)
+            return StaffingRule(unit_id, is_nurtured, frozenset(resident_ids), required, absent, linked or {})
 
         rules = []
         for unit in units:
             working = home[unit.id] | rotating_in[unit.id] if unit.is_nurtured else home[unit.id]
-            required = required_daily_staff(self.station_repository.get_unit_versions(unit.id), days, special_types)
+            required = required_daily_staff(versions_by_unit[unit.id], days, special_types)
             if required:
-                rules.append(rule(unit.id, False, working, required))
+                rules.append(rule(unit.id, False, working, required, linked_station_ids(unit.id)))
             minimum = (unit.min_rotational_residents or 0) if unit.is_nurtured else 0
             if minimum > 0:
                 rotational = {day: minimum for day in days if is_rotational_minimum_day(day, special_types)}
@@ -316,9 +351,11 @@ class OnCallGenerationService:
         on_call_days, previous_weekend_shifts = self._previous_month_load(units, month, special_types)
         turns_station_ids = frozenset(self.repository.turns_station_ids(division_id))
         fixed_turns_shifts: list[ProposedShift] = []
+        fixed_station_ids: dict[tuple[UUID, date], Optional[int]] = {}
         for shift in data.fixed_shifts:
             if days[0] <= shift.date <= days[-1]:
                 on_call_days[shift.resident_id].add(shift.date)
+                fixed_station_ids[(shift.resident_id, shift.date)] = shift.station_id
                 if shift.station_id in turns_station_ids:
                     fixed_turns_shifts.append(ProposedShift(shift.resident_id, shift.unit_id, shift.date, shift.station_id))
 
@@ -353,6 +390,7 @@ class OnCallGenerationService:
             turns_station_ids=turns_station_ids,
             fixed_turns_shifts=fixed_turns_shifts,
             rotation_groups=self._rotation_groups(division_id, month, units),
+            fixed_station_ids=fixed_station_ids,
         )
         try:
             result = solve(solver_input)

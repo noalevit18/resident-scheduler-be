@@ -1781,20 +1781,21 @@ class OnCallReplacementResponse(SnakeCaseModel):
 
 
 class OnCallUnitDailyStaffing(SnakeCaseModel):
-    """A unit's daily-schedule needs the on-call roster must leave room for. A regular unit: its residents working in
-    it this month (`resident_ids`) and the residents its mandatory stations need each day (`required_by_date`). A
-    nurtured unit: the residents rotating into it (`resident_ids`) and its daily minimum of them. `absent_by_date`: of
-    `resident_ids`, those out of the daily schedule that day (a blocking constraint: vacation, army…)."""
+    """A unit's daily-schedule needs the on-call roster must leave room for. `resident_ids`: the residents
+    working in it this month (a nurtured unit's own and those rotating into it). `required_by_date`: how many of them its
+    mandatory resident stations need each day. `absent_by_date`: of `resident_ids`, those out of the daily schedule that
+    day (a blocking constraint: vacation, army…). `linked_on_call_station_ids_by_date`: on a weekend date, the on-call
+    stations linked to those mandatory stations — whoever is on call at another one doesn't work in the unit that day."""
     unit_id: UUID
-    is_nurtured: bool
     resident_ids: List[UUID] = Field(default_factory=list)
     required_by_date: Dict[date, int] = Field(default_factory=dict)
     absent_by_date: Dict[date, List[UUID]] = Field(default_factory=dict)
+    linked_on_call_station_ids_by_date: Dict[date, List[int]] = Field(default_factory=dict)
 
 
 class OnCallDailyStaffingResponse(SnakeCaseModel):
     """`shift_length_hours` below 26: a resident on call is also missing from that day's daily schedule — but on the
-    `weekend_dates` (Fridays, Saturdays, holidays and their eves), where they work their shift's linked station."""
+    `weekend_dates` (Fridays, Saturdays, holidays and their eves), where they work their shift's linked station, if any."""
     shift_length_hours: int
     weekend_dates: List[date] = Field(default_factory=list)
     units: List[OnCallUnitDailyStaffing] = Field(default_factory=list)
