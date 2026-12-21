@@ -8,9 +8,9 @@ included).
 Everything else is a penalty, so the model always has a solution, in this order (see Phase: each is optimized only
 among the best schedules of those before it):
 an unfilled slot > a priority unit's resident's unhonored want of its "turns" station > an unhonored want / prefer > a
-nurtured unit below its rotational minimum > a sandwich > uneven days of each "turns" station between its turn units
-(then a unit's two days of it in a row, then their weekend days) > a resident's shifts off the number preferred for them
-this month > uneven shifts in each "turns" station among a unit's residents who can take it > uneven weekend shifts
+nurtured unit below its rotational minimum > a sandwich > uneven days of each "turns" station per resident who can
+take it, between its turn units (then a unit's two days of it in a row, then their weekend days) > a resident's shifts
+off the number preferred for them this month > uneven shifts in each "turns" station among a unit's residents who can take it > uneven weekend shifts
 (counting the previous month's) > uneven total shifts > many of a rotation's residents out of the daily schedule for
 on-call the same day > a "prefer not" day > a resident's shifts close together (rather than spread over the month) > a
 versatile resident in a station others could take > a unit short of residents for its daily schedule > the busiest
@@ -50,7 +50,7 @@ FULL_SHIFT_HOURS = 26
 class Phase(IntEnum):
     """The model is solved phase by phase: each one is optimized only among the best schedules of those before it."""
     REQUIRED = 0  # stations filled, wants (a priority unit's in its "turns" stations first), minimums, sandwiches
-    TURN_UNITS = 1  # each "turns" station's days even between its turn units, taking turns, then their weekends
+    TURN_UNITS = 1  # each "turns" station's days shared by its turn units by how many can take it, then their weekends
     SHIFT_COUNTS = 2  # residents with a number of shifts preferred for them this month given it
     TURNS = 3  # each "turns" station's days even among the unit's residents who can take it
     WEEKENDS = 4
@@ -86,9 +86,10 @@ DAILY_STAFFING_WEIGHT = 16
 FEWER_SHIFTS_WEIGHT = 4
 STATION_VARIETY_WEIGHT = 1
 # Phase.TURN_UNITS: a turn unit's day weighs more than its two days in a row can, and those more than all its weekend
-# days can.
-TURN_DAY_WEIGHT = 1_000
-TURN_IN_A_ROW_WEIGHT = 40
+# days can. The days' and weekend days' weights are a unit's by its eligible residents (see add_turn_unit_balance).
+TURN_DAY_WEIGHT = 12_000
+TURN_IN_A_ROW_WEIGHT = 480
+TURN_WEEKEND_WEIGHT = 12
 # Phase.ROTATIONS: a rotation's residents out on a day weigh this over its size, so a small rotation (whose daily
 # schedule a few leave empty) has fewer out than a large one.
 ROTATION_OUT_SCALE = 120
@@ -155,20 +156,22 @@ class SolverSlot:
     unit_id: UUID
     priority_unit_id: Optional[UUID]
     required: int
-    # A "turns" station's day still to give: one of these units takes it (the turns balanced between them) — unless
-    # the priority unit's residents ask for it. Empty: the day is `unit_id`'s.
+    # A "turns" station's day still to give: one of these units takes it (shared by their
+    # eligible residents) — unless the priority unit's residents ask for it. Empty: the day is `unit_id`'s.
     turn_unit_ids: frozenset[UUID] = frozenset()
 
 
 @dataclass(frozen=True)
 class StaffingRule:
     """Of `resident_ids`, at least `required_by_date[day]` must be free for the unit's daily schedule that day;
-    `absent_by_date[day]` are out of it anyway (vacation, army…)."""
+    `absent_by_date[day]` are out of it anyway (vacation, army…). `linked_station_ids_by_date[day]`: on a weekend day, the
+    on-call stations whose residents work in the unit's daily schedule that day, being linked to its stations."""
     unit_id: UUID
     is_nurtured: bool
     resident_ids: frozenset[UUID]
     required_by_date: dict[date, int]
     absent_by_date: dict[date, frozenset[UUID]] = field(default_factory=dict)
+    linked_station_ids_by_date: dict[date, frozenset[int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -187,6 +190,8 @@ class SolverInput:
     # The residents on each rotation this month (a unit's own department one included): whose on-call days, each day,
     # are spread over the rotations.
     rotation_groups: list[frozenset[UUID]] = field(default_factory=list)
+    # The on-call station of each of the month's current shifts, by resident and day.
+    fixed_station_ids: dict[tuple[UUID, date], Optional[int]] = field(default_factory=dict)
     time_limit_seconds: float = field(default_factory=solver_time_limit_seconds)
 
 
@@ -444,15 +449,28 @@ class OnCallModel:
 
     def add_staffing(self) -> None:
         """A unit's residents on call the day before miss its daily schedule — and, with a short shift, those on call
-        that day, but for a weekend day's (Friday, Saturday, holiday or its eve): they work their shift's linked station."""
+        that day. On a weekend day (Friday, Saturday, holiday or its eve), whoever is on call at a station linked to one
+        of the unit's works it, and isn't missed."""
+        stations_on: dict[tuple[UUID, date], list[tuple[int, cp_model.IntVar]]] = {}
+        for (resident_id, index), var in self.assign.items():
+            slot = self.data.slots[index]
+            stations_on.setdefault((resident_id, slot.date), []).append((slot.station_id, var))
+
+        def on_call_elsewhere(resident_id: UUID, day: date, linked: frozenset[int]) -> Expr:
+            if self.is_fixed(resident_id, day):
+                return int(self.data.fixed_station_ids.get((resident_id, day)) not in linked)
+            return sum(var for station_id, var in stations_on.get((resident_id, day), []) if station_id not in linked)
+
         misses_same_day = self.data.shift_length_hours < FULL_SHIFT_HOURS
         for rule in self.data.staffing:
             for day, required in rule.required_by_date.items():
                 # An on-call "can't" isn't an absence: only a blocking constraint keeps one out of the daily schedule.
                 present = sorted(rule.resident_ids - rule.absent_by_date.get(day, frozenset()), key=str)
                 absent: Expr = sum(self.on_call(rid, day - timedelta(days=1)) for rid in present)
-                if misses_same_day and day not in self.data.weekend_days:
-                    absent += sum(self.on_call(rid, day) for rid in present)
+                if misses_same_day:
+                    is_weekend = day in self.data.weekend_days
+                    linked = rule.linked_station_ids_by_date.get(day, frozenset()) if is_weekend else frozenset()
+                    absent += sum(on_call_elsewhere(rid, day, linked) for rid in present)
                 if isinstance(absent, int):
                     self.staffing_terms.append((rule, day, len(present), required, absent))
                     continue
@@ -475,15 +493,22 @@ class OnCallModel:
         return members
 
     def add_turn_unit_balance(self) -> None:
-        """Each "turns" station's days still to give, even between its turn units — the days they already have
-        counted — then no unit's two days of it in a row, then their weekend days even."""
+        """Each "turns" station's days still to give, shared by its turn units in proportion to their residents who can
+        take it — the days they already have counted — then no unit's two days of it in a row, then their weekend days
+        shared likewise. The sum of days² / residents is lowest when each unit has as many days per resident."""
+        eligible = self.turn_unit_eligible_counts()
         fixed_days: dict[tuple[int, UUID], set[date]] = {}
         for shift in self.data.fixed_turns_shifts:
             fixed_days.setdefault((shift.station_id, shift.unit_id), set()).add(shift.date)
         for (station_id, unit_id), days in sorted(self.turn_days.items(), key=lambda item: (item[0][0], str(item[0][1]))):
             had = fixed_days.get((station_id, unit_id), set())
             name = f"turn_unit_{station_id}_{unit_id}"
-            self.add_squares(Phase.TURN_UNITS, name, len(had), days, weight=TURN_DAY_WEIGHT, consecutive=True)
+            count = eligible[(station_id, unit_id)]
+            counts = [eligible[key] for key in self.turn_days if key[0] == station_id]
+            # Scaled up for the days and down for the weekend ones, so each goal still outweighs the next.
+            day_weight = TURN_DAY_WEIGHT * max(counts) // count
+            weekend_weight = max(1, TURN_WEEKEND_WEIGHT * min(counts) // count)
+            self.add_squares(Phase.TURN_UNITS, name, len(had), days, weight=day_weight, consecutive=True)
             # Turns take turns: the unit's day right after another of its days of the station costs.
             takes_on = dict(days)
             for day, takes in days:
@@ -499,7 +524,21 @@ class OnCallModel:
             weekend = [(day, takes) for day, takes in days if day in self.data.weekend_days]
             if weekend:
                 had_weekend = sum(1 for day in had if day in self.data.weekend_days)
-                self.add_squares(Phase.TURN_UNITS, f"{name}_weekend", had_weekend, weekend, consecutive=True)
+                self.add_squares(
+                    Phase.TURN_UNITS, f"{name}_weekend", had_weekend, weekend, weight=weekend_weight, consecutive=True,
+                )
+
+    def turn_unit_eligible_counts(self) -> dict[tuple[int, UUID], int]:
+        """Per "turns" station and turn unit, how many of its residents (external physicians aside) share its days: those
+        who can take one still to give, or already have one."""
+        sharing: dict[tuple[int, UUID], set[UUID]] = {key: set() for key in self.turn_days}
+        takers = [(resident_id, self.data.slots[index].station_id) for resident_id, index in self.assign]
+        holders = [(shift.resident_id, shift.station_id) for shift in self.data.fixed_turns_shifts]
+        for resident_id, station_id in takers + holders:
+            resident = self.residents.get(resident_id)
+            if resident is not None and not resident.is_external and (station_id, resident.unit_id) in sharing:
+                sharing[(station_id, resident.unit_id)].add(resident_id)
+        return {key: max(1, len(resident_ids)) for key, resident_ids in sharing.items()}
 
     def add_turns_balance(self) -> None:
         """Each "turns" station's days, among each unit's residents who can take it: as even as they can be."""
@@ -570,7 +609,8 @@ class OnCallModel:
 
     def average_shifts(self) -> dict[UUID, float]:
         """Per generated unit, the shifts of the month each of its residents who can be on call gets on average: its
-        current shifts and its slots (a "turns" day shared among its turn units), over those residents."""
+        current shifts and its slots (a "turns" day shared among its turn units as add_turn_unit_balance does), over
+        those residents."""
         takers: dict[UUID, list[UUID]] = {}
         for resident in self.data.residents:
             if resident.is_generated and any(
@@ -578,12 +618,17 @@ class OnCallModel:
             ):
                 takers.setdefault(resident.unit_id, []).append(resident.id)
         shifts: dict[UUID, float] = {unit_id: 0.0 for unit_id in takers}
+        eligible = self.turn_unit_eligible_counts()
         for unit_id, resident_ids in takers.items():
             shifts[unit_id] += sum(self.is_fixed(resident_id, day) for resident_id in resident_ids for day in self.data.days)
         for slot in self.data.slots:
-            units = slot.turn_unit_ids or frozenset({slot.unit_id})
-            for unit_id in units & shifts.keys():
-                shifts[unit_id] += slot.required / len(units)
+            if not slot.turn_unit_ids:
+                if slot.unit_id in shifts:
+                    shifts[slot.unit_id] += slot.required
+                continue
+            sharing = {unit_id: eligible.get((slot.station_id, unit_id), 0) for unit_id in slot.turn_unit_ids}
+            for unit_id in sharing.keys() & shifts.keys():
+                shifts[unit_id] += slot.required * sharing[unit_id] / max(1, sum(sharing.values()))
         return {unit_id: shifts[unit_id] / len(resident_ids) for unit_id, resident_ids in takers.items()}
 
     def preferred_counts(self) -> dict[UUID, int]:

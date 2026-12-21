@@ -231,6 +231,7 @@ class _ReplacementModel(OnCallModel):
             ],
             on_call_days=on_call_days,
             fixed_turns_shifts=[shift for shift in fixed if shift.station_id in data.base.turns_station_ids],
+            fixed_station_ids={(shift.resident_id, shift.date): shift.station_id for shift in fixed},
             time_limit_seconds=time_limit,
         ))
 
