@@ -1615,7 +1615,8 @@ class OnCallGenerationResident(SnakeCaseModel):
     `eligible_station_ids`: the stations they may take — certified and covered by their
     unit. `preferred_station_ids`: of those, the only ones the generator gives them this month (empty: any of them).
     `preferred_shift_count`: how many shifts this month, the current ones included, they're best given (null: their fair
-    share). `preferences`: their on-call scale by date (2 = want, 1 = prefer, -1 = prefer not, -2 = can't; "can"
+    share; an external physician's, only the days they want — with it, other days they can take make up the rest).
+    `preferences`: their on-call scale by date (2 = want, 1 = prefer, -1 = prefer not, -2 = can't; "can"
     omitted)."""
     id: UUID
     unit_id: UUID
@@ -1639,13 +1640,16 @@ class OnCallGenerationSlot(SnakeCaseModel):
     """A station a generated unit populates on a day, and how many more residents it needs. `priority_unit_id`: the
     station's priority unit, whose residents asking for the day may take it instead. `turn_unit_ids`: a "turns"
     station's day still to give — the generator gives it to one of these units, balancing their turns (`unit_id`: the
-    one whose turn it is)."""
+    one whose turn it is). `is_optional`: a day of a unit not generated (`unit_id`) that the station's generated
+    priority unit may take for its residents (an external physician making up their number of shifts) — only they take
+    it, and left empty, nothing's missing."""
     date: date
     station_id: int
     unit_id: UUID
     priority_unit_id: Optional[UUID] = None
     required: int = Field(..., ge=1, le=ON_CALL_NUMBER_OF_RESIDENTS_MAX)
     turn_unit_ids: List[UUID] = Field(default_factory=list)
+    is_optional: bool = False
 
 
 class OnCallGenerationShift(SnakeCaseModel):
