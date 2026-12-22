@@ -8,7 +8,8 @@ included).
 Everything else is a penalty, so the model always has a solution, in this order (see Phase: each is optimized only
 among the best schedules of those before it):
 an unfilled slot > a priority unit's resident's unhonored want of its "turns" station > an unhonored want / prefer > a
-nurtured unit below its rotational minimum > a sandwich > uneven days of each "turns" station per resident who can
+nurtured unit below its rotational minimum > a sandwich > an external physician's shifts off their number (then their
+sandwiches, then their shifts close together) > uneven days of each "turns" station per resident who can
 take it, between its turn units (then a unit's two days of it in a row, then their weekend days) > a resident's shifts
 off the number preferred for them this month > uneven shifts in each "turns" station among a unit's residents who can take it > uneven weekend shifts
 (counting the previous month's) > uneven total shifts > many of a rotation's residents out of the daily schedule for
@@ -18,6 +19,12 @@ resident's shift count > a resident at the same station again and again.
 
 Wanted days next to each other can't all be had (never two days in a row): either will do, so a shift on one honors the
 other too. Taking two of them around a third would only add a sandwich.
+
+External physicians aren't shared out like the residents: they get the days they want, and nothing else unless a number
+of shifts is preferred for them this month — then other days they can take (no "can't") make up the rest, never past
+that number unless their wanted days alone pass it: their unit's slots, or its priority stations' days of other units
+(SolverSlot.is_optional when those units aren't generated), spread out — a sandwich only where other days won't do.
+They're picked before the turn units share the rest of those stations' days.
 
 A "turns" station's day still to give (SolverSlot.turn_unit_ids) goes to whichever of its turn units the balance
 picks, after the priority unit's residents' wants. The phases up to the turn units' balance are solved for the whole
@@ -50,24 +57,31 @@ FULL_SHIFT_HOURS = 26
 class Phase(IntEnum):
     """The model is solved phase by phase: each one is optimized only among the best schedules of those before it."""
     REQUIRED = 0  # stations filled, wants (a priority unit's in its "turns" stations first), minimums, sandwiches
-    TURN_UNITS = 1  # each "turns" station's days shared by its turn units by how many can take it, then their weekends
-    SHIFT_COUNTS = 2  # residents with a number of shifts preferred for them this month given it
-    TURNS = 3  # each "turns" station's days even among the unit's residents who can take it
-    WEEKENDS = 4
-    TOTALS = 5
-    ROTATIONS = 6  # each day's residents out of the daily schedule for on-call spread over the rotations
-    PREFER_NOT = 7  # a resident's "prefer not" days avoided
-    SPREAD = 8  # each resident's shifts spread over the month
-    REST = 9  # versatile residents saved for their stations, then daily staffing, fewer shifts and station variety
+    # External physicians with a number of shifts preferred for them given it, rather without sandwiches, spread out —
+    # before the turn units share what's left of the stations they take too.
+    EXTERNALS = 1
+    # Each "turns" station's days shared by its turn units so their residents' totals are even across the units, then
+    # their weekends likewise.
+    TURN_UNITS = 2
+    SHIFT_COUNTS = 3  # residents with a number of shifts preferred for them this month given it
+    TURNS = 4  # each "turns" station's days even among the unit's residents who can take it
+    WEEKENDS = 5
+    TOTALS = 6
+    # With the weekends and totals as even as they get, a unit's extra weekend days go to its residents with fewer shifts.
+    WEEKEND_LOAD = 7
+    ROTATIONS = 8  # each day's residents out of the daily schedule for on-call spread over the rotations
+    PREFER_NOT = 9  # a resident's "prefer not" days avoided
+    SPREAD = 10  # each resident's shifts spread over the month
+    REST = 11  # versatile residents saved for their stations, then daily staffing, fewer shifts and station variety
 
 
 # Solved for the whole division; the others, each about a unit's own residents, unit by unit.
-DIVISION_PHASES = frozenset({Phase.REQUIRED, Phase.TURN_UNITS})
+DIVISION_PHASES = frozenset({Phase.REQUIRED, Phase.EXTERNALS, Phase.TURN_UNITS})
 
 # A phase's share of the time left: the first decides the most, and the later ones start from its schedule.
 PHASE_TIME_SHARE = {
-    Phase.REQUIRED: 4, Phase.TURN_UNITS: 1, Phase.SHIFT_COUNTS: 1, Phase.TURNS: 1, Phase.WEEKENDS: 1, Phase.TOTALS: 2,
-    Phase.ROTATIONS: 1, Phase.PREFER_NOT: 1, Phase.SPREAD: 2, Phase.REST: 1,
+    Phase.REQUIRED: 4, Phase.EXTERNALS: 1, Phase.TURN_UNITS: 1, Phase.SHIFT_COUNTS: 1, Phase.TURNS: 1, Phase.WEEKENDS: 1, Phase.TOTALS: 2,
+    Phase.WEEKEND_LOAD: 1, Phase.ROTATIONS: 1, Phase.PREFER_NOT: 1, Phase.SPREAD: 2, Phase.REST: 1,
 }
 
 
@@ -85,8 +99,8 @@ MAX_VERSATILITY_COST = 9 * VERSATILITY_WEIGHT
 DAILY_STAFFING_WEIGHT = 16
 FEWER_SHIFTS_WEIGHT = 4
 STATION_VARIETY_WEIGHT = 1
-# Phase.TURN_UNITS: a turn unit's day weighs more than its two days in a row can, and those more than all its weekend
-# days can. The days' and weekend days' weights are a unit's by its eligible residents (see add_turn_unit_balance).
+# Phase.TURN_UNITS: the turn units' residents' totals weigh more than a unit's two days in a row of a station can, and
+# those more than all their weekend days can (see add_turn_unit_balance).
 TURN_DAY_WEIGHT = 12_000
 TURN_IN_A_ROW_WEIGHT = 480
 TURN_WEEKEND_WEIGHT = 12
@@ -139,7 +153,8 @@ class SolverResident:
     previous_weekend_shifts: int = 0
     # Of the eligible stations, the only ones the generator gives them this month (none: any eligible one).
     preferred_station_ids: frozenset[int] = frozenset()
-    # How many shifts this month (the current ones included) they're best given; None: their fair share.
+    # How many shifts this month (the current ones included) they're best given; None: their fair share (an external
+    # physician: only the days they want).
     preferred_shift_count: Optional[int] = None
 
     def can_be_given(self, station_id: int) -> bool:
@@ -159,6 +174,9 @@ class SolverSlot:
     # A "turns" station's day still to give: one of these units takes it (shared by their
     # eligible residents) — unless the priority unit's residents ask for it. Empty: the day is `unit_id`'s.
     turn_unit_ids: frozenset[UUID] = frozenset()
+    # A day of another unit (`unit_id`, not generated) the priority unit may take for its residents: only they take it,
+    # and left empty, nothing's missing.
+    is_optional: bool = False
 
 
 @dataclass(frozen=True)
@@ -273,6 +291,15 @@ class OnCallNoScheduleError(OnCallSolverError):
     """No schedule keeps the hard rules (only where every slot must be filled: the generator may leave some)."""
 
 
+def most_apart(days: Iterable[date]) -> int:
+    """How many of `days` a resident can be on call, never two days in a row: greedily, the earliest each time."""
+    most, last = 0, None
+    for day in sorted(days):
+        if last is None or (day - last).days > 1:
+            most, last = most + 1, day
+    return most
+
+
 def solve(data: SolverInput) -> SolverResult:
     return OnCallModel(data).solve()
 
@@ -322,20 +349,27 @@ class OnCallModel:
         return resident.unit_id in slot.turn_unit_ids if slot.turn_unit_ids else resident.unit_id == slot.unit_id
 
     def is_priority_request(self, resident: SolverResident, slot: SolverSlot) -> bool:
+        """The priority unit's resident taking another unit's day of its station: one they asked for — or, for an
+        external physician with a number of shifts preferred for them, any day they can (to make it up)."""
         return (
             slot.priority_unit_id == resident.unit_id
             and not self.is_slot_unit(resident, slot)
-            and self.preference(resident, slot.date) >= PREFER
+            and (
+                self.preference(resident, slot.date) >= PREFER
+                or (resident.is_external and resident.preferred_shift_count is not None)
+            )
         )
 
     def can_take(self, resident: SolverResident, slot: SolverSlot) -> bool:
         preference = self.preference(resident, slot.date)
         return (
             resident.is_generated
-            and (self.is_slot_unit(resident, slot) or self.is_priority_request(resident, slot))
+            and (self.is_priority_request(resident, slot) or (not slot.is_optional and self.is_slot_unit(resident, slot)))
             and resident.can_be_given(slot.station_id)
             and preference != CANT
             and not any(self.is_fixed(resident.id, slot.date + timedelta(days=offset)) for offset in (-1, 0, 1))
+            # With no number of shifts preferred for them, an external physician takes only the days they want.
+            and (not resident.is_external or resident.preferred_shift_count is not None or self.is_wanted(resident, slot.date))
         )
 
     # --- Rules ---
@@ -357,6 +391,9 @@ class OnCallModel:
                     by_turn_unit.setdefault(resident.unit_id, []).append(var)
                 if self.preference(resident, slot.date) == PREFER_NOT:
                     self.penalize(Phase.PREFER_NOT, var)
+            if slot.is_optional:
+                self.model.Add(sum(taken) <= slot.required)
+                continue
             shortage = self.model.NewIntVar(0, slot.required, f"unfilled_{index}")
             self.model.Add(sum(taken) + shortage == slot.required)
             self.penalize(Phase.REQUIRED, UNFILLED_SLOT_WEIGHT * shortage)
@@ -419,7 +456,9 @@ class OnCallModel:
     def add_sandwiches(self) -> None:
         first_day = min(self.data.days)
         for resident in self.data.residents:
-            if not resident.is_generated:
+            # An external physician's sandwiches are allowed: avoided only among the days making up their number of
+            # shifts (see add_external_sandwiches).
+            if not resident.is_generated or resident.is_external:
                 continue
             for day in [first_day - timedelta(days=2), first_day - timedelta(days=1), *self.data.days]:
                 before, after = self.on_call(resident.id, day), self.on_call(resident.id, day + timedelta(days=2))
@@ -429,6 +468,23 @@ class OnCallModel:
                 self.model.Add(sandwich >= before + after - 1)
                 self.penalize(Phase.REQUIRED, SANDWICH_WEIGHT * sandwich)
                 self.sandwich_vars.append((resident, day + timedelta(days=1), sandwich))
+
+    def add_external_limits(self) -> None:
+        """An external physician with a number of shifts preferred for them takes a day they didn't ask for only to make
+        it up: with any such day, their shifts (the current ones included) are at most that number."""
+        for resident in self.data.residents:
+            if not resident.is_generated or not resident.is_external or resident.preferred_shift_count is None:
+                continue
+            unasked = [
+                var for day in self.data.days if not self.is_wanted(resident, day)
+                for var in self.day_vars.get((resident.id, day), [])
+            ]
+            if not unasked:
+                continue
+            total = sum(self.on_call(resident.id, day) for day in self.data.days)
+            makes_up = self.model.NewBoolVar(f"external_makes_up_{resident.id}")
+            self.model.Add(sum(unasked) == 0).OnlyEnforceIf(makes_up.Not())
+            self.model.Add(total <= resident.preferred_shift_count).OnlyEnforceIf(makes_up)
 
     def add_versatility(self) -> None:
         """A station goes to whoever can cover the fewest others: a shift costs, per other station the resident could
@@ -493,22 +549,18 @@ class OnCallModel:
         return members
 
     def add_turn_unit_balance(self) -> None:
-        """Each "turns" station's days still to give, shared by its turn units in proportion to their residents who can
-        take it — the days they already have counted — then no unit's two days of it in a row, then their weekend days
-        shared likewise. The sum of days² / residents is lowest when each unit has as many days per resident."""
-        eligible = self.turn_unit_eligible_counts()
+        """The "turns" stations' days still to give, shared by their turn units so that the residents of the units
+        sharing a station end the month with even totals across those units (not only within each): a unit whose
+        residents have fewer of its own slots to take gets more of the shared days. Then no unit's two days of a station
+        in a row, then the residents' weekends shared likewise. Who has a number of shifts preferred for them isn't in
+        the totals' evenness: held to that number above all, so the shared days neither pile up on them nor are taken
+        from them (their weekends are evened like everyone's)."""
         fixed_days: dict[tuple[int, UUID], set[date]] = {}
         for shift in self.data.fixed_turns_shifts:
             fixed_days.setdefault((shift.station_id, shift.unit_id), set()).add(shift.date)
         for (station_id, unit_id), days in sorted(self.turn_days.items(), key=lambda item: (item[0][0], str(item[0][1]))):
             had = fixed_days.get((station_id, unit_id), set())
             name = f"turn_unit_{station_id}_{unit_id}"
-            count = eligible[(station_id, unit_id)]
-            counts = [eligible[key] for key in self.turn_days if key[0] == station_id]
-            # Scaled up for the days and down for the weekend ones, so each goal still outweighs the next.
-            day_weight = TURN_DAY_WEIGHT * max(counts) // count
-            weekend_weight = max(1, TURN_WEEKEND_WEIGHT * min(counts) // count)
-            self.add_squares(Phase.TURN_UNITS, name, len(had), days, weight=day_weight, consecutive=True)
             # Turns take turns: the unit's day right after another of its days of the station costs.
             takes_on = dict(days)
             for day, takes in days:
@@ -521,12 +573,32 @@ class OnCallModel:
                     self.penalize(Phase.TURN_UNITS, TURN_IN_A_ROW_WEIGHT * takes)
                 if day - timedelta(days=1) in had:
                     self.penalize(Phase.TURN_UNITS, TURN_IN_A_ROW_WEIGHT * takes)
-            weekend = [(day, takes) for day, takes in days if day in self.data.weekend_days]
-            if weekend:
-                had_weekend = sum(1 for day in had if day in self.data.weekend_days)
-                self.add_squares(
-                    Phase.TURN_UNITS, f"{name}_weekend", had_weekend, weekend, weight=weekend_weight, consecutive=True,
-                )
+        units_by_station: dict[int, set[UUID]] = {}
+        for station_id, unit_id in self.turn_days:
+            units_by_station.setdefault(station_id, set()).add(unit_id)
+        # Units sharing a station with another, joined (A shares with B, B with C: all three compared).
+        groups: list[set[UUID]] = []
+        for units in units_by_station.values():
+            if len(units) < 2:
+                continue
+            touching = [group for group in groups if group & units]
+            merged = set(units).union(*touching)
+            groups = [group for group in groups if not group & units] + [merged]
+        preferred = self.preferred_counts()
+        members_by_unit = self.unit_members()
+        # A shift off a preferred number weighs more than any one shift's move can change the evenness.
+        count_weight = TURN_DAY_WEIGHT * (2 * len(self.data.days) + 1)
+        for group in groups:
+            in_group = [resident for unit_id in sorted(group, key=str) for resident in members_by_unit.get(unit_id, [])]
+            for resident in in_group:
+                if resident.id in preferred:
+                    self.add_shift_count(Phase.TURN_UNITS, resident.id, preferred[resident.id], weight=count_weight)
+            members = [resident for resident in in_group if resident.id not in preferred]
+            label = "_".join(sorted(str(unit_id)[:8] for unit_id in group))
+            self.add_evenness(Phase.TURN_UNITS, f"turn_units_{label}", members, self.data.days, with_previous=False,
+                              weight=TURN_DAY_WEIGHT)
+            self.add_evenness(Phase.TURN_UNITS, f"turn_units_weekends_{label}", in_group, sorted(self.data.weekend_days),
+                              with_previous=True, weight=TURN_WEEKEND_WEIGHT)
 
     def turn_unit_eligible_counts(self) -> dict[tuple[int, UUID], int]:
         """Per "turns" station and turn unit, how many of its residents (external physicians aside) share its days: those
@@ -567,6 +639,26 @@ class OnCallModel:
         for unit_id, members in self.unit_members().items():
             self.add_evenness(Phase.TOTALS, f"totals_{unit_id}", members, self.data.days, with_previous=False)
 
+    def add_weekend_load(self) -> None:
+        """Each resident's month's shifts plus weekend shifts, squared: with both their totals and weekend shifts as
+        even as they get, it's lowest when who has more weekend shifts has fewer shifts — so of a resident with 4 shifts
+        and one with 3, the one with 3 gets the second weekend shift."""
+        weekend_days = self.data.weekend_days
+        for unit_id, members in self.unit_members().items():
+            for resident in members:
+                counted = sum(
+                    1 + (day in weekend_days) for day in self.data.days if self.is_fixed(resident.id, day)
+                )
+                new = [(day, var) for day in self.data.days for var in self.day_vars.get((resident.id, day), [])]
+                if not new:
+                    continue
+                weekend_new = [(day, var) for day, var in new if day in weekend_days]
+                # One a day, never two in a row, each weekend one counted twice.
+                most = most_apart({day for day, _ in new}) + most_apart({day for day, _ in weekend_new})
+                self.add_squares(
+                    Phase.WEEKEND_LOAD, f"weekend_load_{unit_id}_{resident.id}", counted, new + weekend_new, most=most,
+                )
+
     def add_rotation_spread(self) -> None:
         """Each workday, each rotation's residents out of the daily schedule for on-call — on call the day before, and
         with a short shift that day too — as few as can be: the sum of the squares of their number, over the
@@ -594,18 +686,21 @@ class OnCallModel:
         """Penalizes each resident's shifts beyond one in any SPREAD_WINDOW_DAYS days: two shifts g days apart share
         SPREAD_WINDOW_DAYS − g windows, so the closer they are the more they cost, and spread over the month they
         aren't squeezed into part of it."""
-        first_day = min(self.data.days)
-        starts = [first_day - timedelta(days=offset) for offset in range(SPREAD_WINDOW_DAYS - 1, 0, -1)] + self.data.days
         for resident in self.data.residents:
-            if not resident.is_generated:
+            if resident.is_generated:
+                self.add_crowding(Phase.SPREAD, resident.id)
+
+    def add_crowding(self, phase: Phase, resident_id: UUID, window: int = SPREAD_WINDOW_DAYS, weight: int = 1) -> None:
+        """Penalizes the resident's shifts beyond one in any `window` days in a row."""
+        first_day = min(self.data.days)
+        starts = [first_day - timedelta(days=offset) for offset in range(window - 1, 0, -1)] + self.data.days
+        for start in starts:
+            count = sum(self.on_call(resident_id, start + timedelta(days=offset)) for offset in range(window))
+            if isinstance(count, int):
                 continue
-            for start in starts:
-                count = sum(self.on_call(resident.id, start + timedelta(days=offset)) for offset in range(SPREAD_WINDOW_DAYS))
-                if isinstance(count, int):
-                    continue
-                excess = self.model.NewIntVar(0, SPREAD_WINDOW_DAYS, f"crowded_{resident.id}_{start}")
-                self.model.Add(excess >= count - 1)
-                self.penalize(Phase.SPREAD, excess)
+            excess = self.model.NewIntVar(0, window, f"crowded_{phase.name}_{resident_id}_{start}")
+            self.model.Add(excess >= count - 1)
+            self.penalize(phase, weight * excess)
 
     def average_shifts(self) -> dict[UUID, float]:
         """Per generated unit, the shifts of the month each of its residents who can be on call gets on average: its
@@ -622,6 +717,8 @@ class OnCallModel:
         for unit_id, resident_ids in takers.items():
             shifts[unit_id] += sum(self.is_fixed(resident_id, day) for resident_id in resident_ids for day in self.data.days)
         for slot in self.data.slots:
+            if slot.is_optional:
+                continue
             if not slot.turn_unit_ids:
                 if slot.unit_id in shifts:
                     shifts[slot.unit_id] += slot.required
@@ -650,19 +747,55 @@ class OnCallModel:
                         )
                         continue
                     counts[resident.id] = preferred
+            # An external physician's number is theirs to choose, not a share of the unit's: always weighed.
+            for resident in self.data.residents:
+                if resident.is_generated and resident.is_external and resident.preferred_shift_count is not None:
+                    counts[resident.id] = resident.preferred_shift_count
             self._preferred_counts = counts
         return self._preferred_counts
+
+    def add_shift_count(self, phase: Phase, resident_id: UUID, preferred: int, weight: int = 1) -> None:
+        total = sum(self.on_call(resident_id, day) for day in self.data.days)
+        if isinstance(total, int):
+            return
+        off = self.model.NewIntVar(0, len(self.data.days), f"shift_count_off_{phase.name}_{resident_id}")
+        self.model.Add(off >= total - preferred)
+        self.model.Add(off >= preferred - total)
+        self.penalize(phase, weight * off)
 
     def add_shift_counts(self) -> None:
         """Each resident with a number of shifts preferred for them this month: as close to it as can be."""
         for resident_id, preferred in self.preferred_counts().items():
-            total = sum(self.on_call(resident_id, day) for day in self.data.days)
-            if isinstance(total, int):
-                continue
-            off = self.model.NewIntVar(0, len(self.data.days), f"shift_count_off_{resident_id}")
-            self.model.Add(off >= total - preferred)
-            self.model.Add(off >= preferred - total)
-            self.penalize(Phase.SHIFT_COUNTS, off)
+            if not self.residents[resident_id].is_external:
+                self.add_shift_count(Phase.SHIFT_COUNTS, resident_id, preferred)
+
+    def external_counts(self) -> dict[UUID, int]:
+        return {
+            resident_id: preferred for resident_id, preferred in self.preferred_counts().items()
+            if self.residents[resident_id].is_external
+        }
+
+    def add_externals(self) -> None:
+        """Each external physician with a number of shifts preferred for them: given it, the days making it up rather
+        not with a single day off between two shifts (allowed, and not reported), then spread over the month — no two
+        shifts closer than the month's days over their number, where they can be.
+
+        Moving a shift changes at most `window` windows on each side, so a sandwich outweighs that; and at most two
+        sandwiches on each side, so a shift off the number outweighs those: sandwiches are avoided, but allowed when
+        needed to make up the number."""
+        first_day = min(self.data.days)
+        for resident_id, preferred in self.external_counts().items():
+            window = max(SPREAD_WINDOW_DAYS, len(self.data.days) // max(preferred, 1))
+            sandwich_weight = 2 * window + 1
+            self.add_shift_count(Phase.EXTERNALS, resident_id, preferred, weight=4 * sandwich_weight + 1)
+            for day in [first_day - timedelta(days=2), first_day - timedelta(days=1), *self.data.days]:
+                before, after = self.on_call(resident_id, day), self.on_call(resident_id, day + timedelta(days=2))
+                if isinstance(before, int) and isinstance(after, int):
+                    continue
+                sandwich = self.model.NewBoolVar(f"external_sandwich_{resident_id}_{day}")
+                self.model.Add(sandwich >= before + after - 1)
+                self.penalize(Phase.EXTERNALS, sandwich_weight * sandwich)
+            self.add_crowding(Phase.EXTERNALS, resident_id, window=window)
 
     def add_rest(self) -> None:
         self.add_versatility()
@@ -673,6 +806,7 @@ class OnCallModel:
 
     def add_evenness(
         self, phase: "Phase", name: str, members: list[SolverResident], days: list[date], with_previous: bool,
+        weight: int = 1,
     ) -> None:
         """Penalizes the sum of the squares of the members' shifts on `days` (and the previous month's weekend ones):
         with the unit's shifts set, it's lowest when they're even, and a shift does more good for whoever has fewer.
@@ -683,7 +817,7 @@ class OnCallModel:
                 counted += resident.previous_weekend_shifts
             new = [(day, var) for day in days for var in self.day_vars.get((resident.id, day), [])]
             if new:
-                self.add_squares(phase, f"{name}_{resident.id}", counted, new)
+                self.add_squares(phase, f"{name}_{resident.id}", counted, new, weight=weight)
 
     def add_squares(
         self, phase: Phase, name: str, counted: int, new: list[tuple[date, cp_model.IntVar]], weight: int = 1,
@@ -696,11 +830,7 @@ class OnCallModel:
             if consecutive:
                 most = len(days)
             else:
-                # A resident's most of them, never two days in a row: greedily, the earliest each time.
-                most, last = 0, None
-                for day in days:
-                    if last is None or (day - last).days > 1:
-                        most, last = most + 1, day
+                most = most_apart(days)
         steps = [self.model.NewBoolVar(f"{name}_{k}") for k in range(1, most + 1)]
         self.model.Add(sum(steps) == sum(var for _, var in new))
         for earlier, later in zip(steps, steps[1:]):
@@ -733,14 +863,17 @@ class OnCallModel:
         self.add_one_shift_a_day_and_no_back_to_back()
         self.add_wants()
         self.add_sandwiches()
+        self.add_external_limits()
         self.add_staffing()
         # Each phase's own variables join the model only when it's solved: earlier, they'd only slow the search.
         builders = {
+            Phase.EXTERNALS: [self.add_externals],
             Phase.TURN_UNITS: [self.add_turn_unit_balance],
             Phase.SHIFT_COUNTS: [self.add_shift_counts],
             Phase.TURNS: [self.add_turns_balance],
             Phase.WEEKENDS: [self.add_weekend_balance],
             Phase.TOTALS: [self.add_total_balance],
+            Phase.WEEKEND_LOAD: [self.add_weekend_load],
             Phase.ROTATIONS: [self.add_rotation_spread],
             Phase.SPREAD: [self.add_spread],
             Phase.REST: [self.add_rest],
@@ -748,8 +881,12 @@ class OnCallModel:
 
         deadline = time.monotonic() + self.data.time_limit_seconds
         # With no number of shifts preferred for anyone, its phase would only take the others' time.
-        has_shift_counts = bool(self.preferred_counts())
-        phases = tuple(phase for phase in self.phases if phase != Phase.SHIFT_COUNTS or has_shift_counts)
+        has_shift_counts = len(self.preferred_counts()) > len(self.external_counts())
+        has_externals = bool(self.external_counts())
+        phases = tuple(
+            phase for phase in self.phases
+            if (phase != Phase.SHIFT_COUNTS or has_shift_counts) and (phase != Phase.EXTERNALS or has_externals)
+        )
         best: Optional[cp_model.CpSolver] = None
         is_optimal = True
         skipped: list[Phase] = []

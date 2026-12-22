@@ -294,8 +294,8 @@ def test_a_priority_units_wants_in_its_turns_station_come_first_then_the_turns_g
     assert len(unit_days(result, OTHER_UNIT)) in (8, 9)
 
 
-def test_turns_between_units_go_by_how_many_residents_can_take_the_station() -> None:
-    """Units of the same size, with 2 and 3 residents who can take it: 26 days are 10 and 16, not 13 each."""
+def test_turns_between_units_even_the_totals_of_the_residents_who_can_take_the_station() -> None:
+    """Units of the same size, with 2 and 3 residents who can take it: 26 days are about 10 and 16, not 13 each."""
     days = DEC[:26]
     team = [resident(stations=frozenset({STATION, OTHER_STATION})) for _ in range(2)]
     team += [resident(stations=frozenset({OTHER_STATION})) for _ in range(6)]
@@ -303,13 +303,11 @@ def test_turns_between_units_go_by_how_many_residents_can_take_the_station() -> 
     other += [resident(unit_id=OTHER_UNIT, stations=frozenset({OTHER_STATION})) for _ in range(5)]
     result = run([*team, *other], [turns_slot(day) for day in days], days=days, turns_station_ids=frozenset({STATION}))
     assert result.unfilled_slots == []
-    assert len(unit_days(result, UNIT)) == 10
-    assert len(unit_days(result, OTHER_UNIT)) == 16
-    assert [len(days_of(result, member.id)) for member in team[:2]] == [5, 5]
-    assert sorted(len(days_of(result, member.id)) for member in other[:3]) == [5, 5, 6]
+    takers = [*team[:2], *other[:3]]
+    assert sorted(len(days_of(result, member.id)) for member in takers) == [5, 5, 5, 5, 6]
 
 
-def test_turns_between_units_count_the_days_they_already_have() -> None:
+def test_turns_between_units_count_the_shifts_they_already_have() -> None:
     days = DEC[:20]
     team, other = [resident() for _ in range(4)], [resident(unit_id=OTHER_UNIT) for _ in range(4)]
     staffed = [ProposedShift(team[0].id, UNIT, day, STATION) for day in days[:4]]
@@ -318,9 +316,33 @@ def test_turns_between_units_count_the_days_they_already_have() -> None:
         [*team, *other], [turns_slot(day) for day in open_days], days=days, turns_station_ids=frozenset({STATION}),
         on_call_days={team[0].id: set(days[:4])}, fixed_turns_shifts=staffed,
     )
-    # 4 days already the unit's, 16 to give: 6 more to it, 10 to the other — 10 each.
-    assert len(unit_days(result, UNIT)) == 6
-    assert len(unit_days(result, OTHER_UNIT)) == 10
+    # 20 days for 8 residents, one of whom already has 4: the 16 to give go to the other 7, 2 or 3 each.
+    assert days_of(result, team[0].id) == []
+    assert sorted(len(days_of(result, member.id)) for member in [*team[1:], *other]) == [2, 2, 2, 2, 2, 3, 3]
+
+
+def test_turn_units_share_a_station_so_their_residents_totals_are_even() -> None:
+    """The unit whose residents have fewer of their own slots to take gets more of the station they share."""
+    days = DEC[:20]
+    team = [resident(stations=frozenset({STATION, OTHER_STATION})) for _ in range(3)]
+    other = [resident(unit_id=OTHER_UNIT, stations=frozenset({STATION, OTHER_STATION})) for _ in range(3)]
+    # The other unit has its own station every day; this one, none.
+    own = [slot(day, unit_id=OTHER_UNIT, station_id=OTHER_STATION) for day in days]
+    result = run([*team, *other], [*[turns_slot(day) for day in days], *own], days=days, turns_station_ids=frozenset({STATION}))
+    assert result.unfilled_slots == []
+    # 40 shifts for 6: about 6 or 7 each, so this unit gets about 20 of the 20 shared days, not half of them.
+    assert len(unit_days(result, UNIT)) >= 18
+    assert max(len(days_of(result, member.id)) for member in [*team, *other]) - min(
+        len(days_of(result, member.id)) for member in [*team, *other]) <= 1
+
+
+def test_turn_units_sharing_keep_a_residents_preferred_number_of_shifts() -> None:
+    days = DEC[:20]
+    team = [replace(resident(), preferred_shift_count=6), resident(), resident()]
+    other = [resident(unit_id=OTHER_UNIT) for _ in range(3)]
+    result = run([*team, *other], [turns_slot(day) for day in days], days=days, turns_station_ids=frozenset({STATION}))
+    assert len(days_of(result, team[0].id)) == 6
+    assert result.shift_count_misses == []
 
 
 def test_turn_units_take_turns_rather_than_days_in_a_row() -> None:
@@ -611,6 +633,29 @@ def test_generation_refuses_slots_of_units_not_generated() -> None:
     assert error.value.code == "on_call_slot_unit_not_generated"
 
 
+def test_generation_takes_optional_slots_only_offered_to_a_generated_priority_unit() -> None:
+    @dataclass(frozen=True)
+    class Unit:
+        id: UUID
+        is_nurtured: bool = False
+        min_rotational_residents: Optional[int] = None
+
+    def validate(priority_unit_id: UUID) -> None:
+        request = OnCallGenerationRequest.model_validate({
+            "unitIds": [str(UNIT)],
+            "slots": [{
+                "date": "2026-12-01", "stationId": STATION, "unitId": str(OTHER_UNIT), "required": 1,
+                "priorityUnitId": str(priority_unit_id), "isOptional": True,
+            }],
+        })
+        OnCallGenerationService._validate([Unit(UNIT), Unit(OTHER_UNIT)], DEC, request)
+
+    validate(UNIT)
+    with pytest.raises(OnCallGenerationError) as error:
+        validate(OTHER_UNIT)
+    assert error.value.code == "on_call_optional_slot_invalid"
+
+
 def test_every_unit_needs_its_stations_minimum_and_a_nurtured_one_also_its_rotational_one() -> None:
     """A regular unit counts its department residents; a nurtured one (ICU, NICU, ER) those rotating in and its own."""
     home_unit, icu = uuid4(), uuid4()
@@ -808,6 +853,149 @@ def test_a_want_comes_before_the_preferred_number_of_shifts() -> None:
     assert [(miss.preferred, miss.given) for miss in result.shift_count_misses] == [(1, 2)]
 
 
+# --- External physicians ---
+
+def external(preferences: Optional[dict[date, int]] = None, shift_count: Optional[int] = None) -> SolverResident:
+    return replace(resident(preferences=preferences, is_external=True), preferred_shift_count=shift_count)
+
+
+def test_an_external_physician_without_a_number_of_shifts_takes_only_the_days_they_want() -> None:
+    physician = external(preferences={DEC[2]: 2})
+    # No one else: the other days stay unfilled rather than go to them.
+    result = run([physician], [slot(day) for day in DEC[:6]], days=DEC[:6])
+    assert days_of(result, physician.id) == [DEC[2]]
+    assert len(result.unfilled_slots) == 5
+
+
+def test_an_external_physician_gets_their_days_and_others_up_to_their_number_of_shifts() -> None:
+    physician = external(preferences={DEC[0]: 2, DEC[1]: -2, DEC[3]: -2}, shift_count=3)
+    residents = [resident() for _ in range(3)]
+    result = run([physician, *residents], [slot(day) for day in DEC[:10]], days=DEC[:10])
+    taken = days_of(result, physician.id)
+    assert DEC[0] in taken and len(taken) == 3
+    assert DEC[1] not in taken and DEC[3] not in taken
+    assert result.shift_count_misses == []
+    assert result.unfilled_slots == []
+
+
+def test_an_external_physician_is_not_given_past_their_number_of_shifts() -> None:
+    physician = external(shift_count=2)
+    # Alone: the slots they'd fill past their number stay unfilled.
+    result = run([physician], [slot(day) for day in DEC[:10]], days=DEC[:10])
+    assert len(days_of(result, physician.id)) == 2
+    assert len(result.unfilled_slots) == 8
+
+
+def test_an_external_physician_gets_every_wanted_day_even_past_their_number_of_shifts() -> None:
+    physician = external(preferences={DEC[0]: 2, DEC[4]: 2, DEC[8]: 2}, shift_count=1)
+    result = run([physician, resident()], [slot(day) for day in DEC[:10]], days=DEC[:10])
+    assert days_of(result, physician.id) == [DEC[0], DEC[4], DEC[8]]
+
+
+def test_an_external_physicians_number_of_shifts_counts_their_current_ones() -> None:
+    physician = external(shift_count=3)
+    result = run(
+        [physician, resident(), resident()], [slot(day) for day in DEC[3:10]], days=DEC[:10],
+        on_call_days={physician.id: {DEC[0]}},
+    )
+    assert len(days_of(result, physician.id)) == 2
+
+
+def test_an_external_physicians_number_of_shifts_is_not_held_to_the_units_average() -> None:
+    # Far below the residents' average — a resident's would be ignored, theirs is kept.
+    physician = external(shift_count=1)
+    residents = [resident() for _ in range(2)]
+    result = run([physician, *residents], [slot(day) for day in DEC[:24:2]], days=DEC[:24])
+    assert len(days_of(result, physician.id)) == 1
+    assert result.shift_count_misses == []
+
+
+def test_an_external_physician_is_never_given_two_days_in_a_row() -> None:
+    # Wanting two days in a row, and a number that would fill every day: still never back to back, even next to a
+    # current shift.
+    physician = external(preferences={DEC[2]: 2, DEC[3]: 2}, shift_count=10)
+    result = run([physician], [slot(day) for day in DEC[:10]], days=DEC[:10], on_call_days={physician.id: {DEC[6]}})
+    taken = sorted([*days_of(result, physician.id), DEC[6]])
+    assert all((later - earlier).days > 1 for earlier, later in zip(taken, taken[1:]))
+    assert DEC[5] not in taken and DEC[7] not in taken
+
+
+def optional(day: date) -> SolverSlot:
+    """Another unit's (not generated) day of a station UNIT has priority in."""
+    return replace(slot(day, unit_id=OTHER_UNIT, priority_unit_id=UNIT), is_optional=True)
+
+
+def test_an_external_physician_makes_up_their_number_with_their_priority_stations_other_days() -> None:
+    physician = external(preferences={DEC[0]: 2, DEC[4]: -2}, shift_count=3)
+    # Their own unit's slot only on the day they want; the rest, other units' days they may take.
+    result = run([physician], [slot(DEC[0]), *[optional(day) for day in DEC[2:8]]], days=DEC[:8])
+    taken = days_of(result, physician.id)
+    assert DEC[0] in taken and DEC[4] not in taken and len(taken) == 3
+    # The optional days left empty aren't missing.
+    assert result.unfilled_slots == []
+    assert result.shift_count_misses == []
+
+
+def test_optional_slots_go_only_to_whom_they_are_offered() -> None:
+    without_number, own = external(), resident()
+    other_units = resident(unit_id=OTHER_UNIT)
+    result = run([without_number, own, other_units], [optional(day) for day in DEC[:4]], days=DEC[:4])
+    # Neither the other unit's resident, nor the priority unit's who didn't ask (no number of shifts either).
+    assert result.shifts == []
+    assert result.unfilled_slots == []
+
+
+def test_an_external_physicians_days_making_up_their_number_avoid_sandwiches() -> None:
+    physician = external(shift_count=3)
+    # Days 1 to 9: 3 shifts fit with two days off between each.
+    result = run([physician], [optional(day) for day in DEC[:9]], days=DEC[:9])
+    taken = days_of(result, physician.id)
+    assert len(taken) == 3
+    assert all((later - earlier).days > 2 for earlier, later in zip(taken, taken[1:]))
+
+
+def test_an_external_physician_gets_a_sandwich_when_their_number_needs_it() -> None:
+    physician = external(shift_count=3)
+    # Days 1 to 5: only 1, 3 and 5 give 3 shifts.
+    result = run([physician], [optional(day) for day in DEC[:5]], days=DEC[:5])
+    assert days_of(result, physician.id) == [DEC[0], DEC[2], DEC[4]]
+    assert result.shift_count_misses == []
+    assert result.sandwich_days == []
+
+
+def test_an_external_physician_with_turn_units_generated_too_is_spread_and_the_rest_shared_evenly() -> None:
+    """A "turns" station of two other units, UNIT its priority unit: the physician's days are picked first and spread
+    out, then the two units share the rest evenly."""
+    turn_a, turn_b = uuid4(), uuid4()
+    physician = external(shift_count=4)
+    residents = [resident(unit_id=unit_id) for unit_id in (turn_a, turn_a, turn_b, turn_b)]
+    days = DEC[:20]
+    slots = [
+        slot(day, unit_id=(turn_a, turn_b)[index % 2], priority_unit_id=UNIT, turn_unit_ids=frozenset({turn_a, turn_b}))
+        for index, day in enumerate(days)
+    ]
+    # Many weekend days in a row (Dec 4–11): what the two units' sharing prefers (here, evening out their weekend
+    # days) mustn't pick the physician's days and bunch them there.
+    result = solve(SolverInput(
+        days=days, residents=[physician, *residents], slots=slots, on_call_days={}, weekend_days=frozenset(DEC[3:11]),
+        staffing=[], shift_length_hours=24, turns_station_ids=frozenset({STATION}), time_limit_seconds=10,
+    ))
+    taken = days_of(result, physician.id)
+    assert len(taken) == 4
+    assert all((later - earlier).days > 2 for earlier, later in zip(taken, taken[1:]))
+    by_unit = [sum(1 for shift in result.shifts if shift.unit_id == unit_id) for unit_id in (turn_a, turn_b)]
+    assert by_unit == [8, 8]
+    assert result.unfilled_slots == []
+
+
+def test_an_external_physician_may_get_a_sandwich() -> None:
+    # Wanting Dec 1 and Dec 3, with no one else for either: both, around a day off.
+    physician = external(preferences={DEC[0]: 2, DEC[2]: 2})
+    result = run([physician, resident()], [slot(DEC[0]), slot(DEC[2])], days=DEC[:4])
+    assert days_of(result, physician.id) == [DEC[0], DEC[2]]
+    assert result.sandwich_days == []
+
+
 # --- Wanted days next to each other ---
 
 def test_wanted_days_in_a_row_are_honored_by_one_of_them_without_a_sandwich() -> None:
@@ -841,3 +1029,20 @@ def test_a_wanted_run_still_wins_a_contested_day_only_by_its_own_wants() -> None
     assert days_of(result, run_wanter.id) == [DEC[1]]
     assert days_of(result, single.id) == [DEC[2]]
     assert result.unhonored_wants == []
+
+
+def test_a_units_extra_weekend_shift_goes_to_whom_has_fewer_shifts() -> None:
+    """7 shifts for 2 residents, 3 on weekend days: whoever has 3 shifts gets 2 of the weekend ones, not who has 4."""
+    days = DEC[:21]
+    # Three days apart: any of them can be either's, without sandwiches.
+    open_days = days[::3]
+    team = [resident(), resident()]
+    result = solve(SolverInput(
+        days=days, residents=team, slots=[slot(day) for day in open_days], on_call_days={},
+        weekend_days=frozenset(open_days[:3]), staffing=[], shift_length_hours=24, time_limit_seconds=10,
+    ))
+    assert result.unfilled_slots == []
+    totals = {member.id: len(days_of(result, member.id)) for member in team}
+    weekends = {member.id: sum(day in open_days[:3] for day in days_of(result, member.id)) for member in team}
+    assert sorted(totals.values()) == [3, 4]
+    assert weekends[min(totals, key=lambda resident_id: totals[resident_id])] == 2

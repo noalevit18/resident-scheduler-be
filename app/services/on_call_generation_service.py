@@ -380,6 +380,7 @@ class OnCallGenerationService:
                     slot.date, slot.station_id, slot.unit_id, slot.priority_unit_id, slot.required,
                     # Only a "turns" station's day is given by the turns.
                     frozenset(slot.turn_unit_ids) if slot.station_id in turns_station_ids else frozenset(),
+                    is_optional=slot.is_optional,
                 )
                 for slot in data.slots
             ],
@@ -518,7 +519,13 @@ class OnCallGenerationService:
                 "on_call_unit_not_in_division", f"Unit(s) not in this division: {sorted(str(u) for u in unknown)}",
             )
         for slot in data.slots:
-            if slot.unit_id not in data.unit_ids or not set(slot.turn_unit_ids) <= set(data.unit_ids):
+            if slot.is_optional:
+                # Another unit's day, offered to the station's priority unit: that one must be generated.
+                if slot.unit_id not in unit_ids or slot.priority_unit_id not in data.unit_ids or slot.turn_unit_ids:
+                    raise OnCallGenerationError(
+                        "on_call_optional_slot_invalid", "An optional slot must be offered to a generated priority unit",
+                    )
+            elif slot.unit_id not in data.unit_ids or not set(slot.turn_unit_ids) <= set(data.unit_ids):
                 raise OnCallGenerationError("on_call_slot_unit_not_generated", "A slot belongs to a unit not being generated")
             if not days[0] <= slot.date <= days[-1]:
                 raise OnCallGenerationError("on_call_slot_outside_month", f"A slot's date {slot.date} isn't in the month")
