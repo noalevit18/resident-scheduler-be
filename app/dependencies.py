@@ -155,20 +155,23 @@ def get_on_call_constraint_service(
     repo, submission_repo, submission_metadata_service, constraint_type_service, staff_service,
     ExternalOnCallPhysicianService(external_physician_repo), version_repo,
 )
+def get_senior_service(repo: SeniorRepository = Depends(get_senior_repository)): return SeniorService(repo)
+def get_on_call_station_service(
+    repo: OnCallStationRepository = Depends(get_on_call_station_repository),
+    settings_repo: OnCallSettingsRepository = Depends(get_on_call_settings_repository),
+): return OnCallStationService(repo, settings_repo)
 def get_staff_member_submission_service(
     repo: StaffMemberSubmissionRepository = Depends(get_staff_member_submission_repository),
     submission_metadata_service: StaffMemberSubmissionMetadataService = Depends(get_staff_member_submission_metadata_service),
     staff_service: StaffService = Depends(get_staff_service),
     special_date_service: SpecialDateService = Depends(get_special_date_service),
     constraint_type_service: ConstraintTypeService = Depends(get_constraint_type_service),
+    on_call_station_service: OnCallStationService = Depends(get_on_call_station_service),
+    unit_service: UnitService = Depends(get_unit_service),
 ): return StaffMemberSubmissionService(
     repo, submission_metadata_service, staff_service, special_date_service, constraint_type_service,
+    on_call_station_service, unit_service,
 )
-def get_senior_service(repo: SeniorRepository = Depends(get_senior_repository)): return SeniorService(repo)
-def get_on_call_station_service(
-    repo: OnCallStationRepository = Depends(get_on_call_station_repository),
-    settings_repo: OnCallSettingsRepository = Depends(get_on_call_settings_repository),
-): return OnCallStationService(repo, settings_repo)
 def get_on_call_settings_service(
     repo: OnCallSettingsRepository = Depends(get_on_call_settings_repository),
 ): return OnCallSettingsService(repo)

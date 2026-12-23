@@ -195,6 +195,10 @@ class StaffService:
             if not is_active_in_month(member.active_since, member.archived_since, month)
         }
 
+    def get_members_by_ids(self, member_ids: set[UUID]) -> list[StaffMember]:
+        """The staff members of these ids that exist, in any unit."""
+        return self.repository.get_by_ids(member_ids) if member_ids else []
+
     def get_members_units(self, member_ids: set[UUID]) -> set[UUID]:
         """The units of these staff members; raises when one of them doesn't exist."""
         members = self.repository.get_by_ids(member_ids)

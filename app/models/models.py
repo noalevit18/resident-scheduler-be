@@ -842,10 +842,8 @@ class StaffMemberSubmissionMetadata(Base):
 
 class StaffMemberSubmission(Base):
     """A member's daily schedule submission row: a date's constraint type or
-    Friday rank; the date-less row holds the month's general comment.
-    `on_call_station_id` is legacy and read-only — on-call station requests
-    from before the on-call constraints form (StaffMemberOnCallSubmission);
-    nothing writes it any more, and it's kept for the past months' data."""
+    Friday rank, and the on-call shift (`on_call_station_id`) the member submits
+    for it; the date-less row holds the month's general comment."""
     __tablename__ = "staff_member_submissions"
     __table_args__ = (
         Index(

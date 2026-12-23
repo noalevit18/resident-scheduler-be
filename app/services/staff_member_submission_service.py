@@ -7,11 +7,15 @@ from app.models.models import ConstraintTypeScope, FridayMode, SpecialDateType, 
 from app.repositories.constraint_repository import month_bounds
 from app.repositories.staff_member_submission_repository import StaffMemberSubmissionRepository
 from app.services.constraint_type_service import ConstraintTypeService
+from app.services.on_call_station_service import OnCallStationService
 from app.services.special_date_service import SpecialDateService
 from app.services.staff_member_submission_metadata_service import StaffMemberSubmissionMetadataService
 from app.services.staff_service import StaffService
+from app.services.unit_service import UnitService
 from app.services.authorization_service import AuthorizationError
-from app.schemas.schemas import MemberMonthlySubmissionUpdate, StaffMemberSubmissionEntry
+from app.schemas.schemas import (
+    MemberMonthlySubmissionUpdate, StaffMemberSubmissionEntry, SubmissionFeature, SubmittedOnCallShiftResponse,
+)
 from app.context import get_current_user_label
 
 logger = logging.getLogger(__name__)
@@ -21,8 +25,9 @@ FRIDAY = 4  # date.weekday()
 
 class StaffMemberSubmissionService:
     """The daily schedule's self-serve submission form: a date's constraint
-    type or Friday rank, plus the month's general comment. On-call wishes
-    have their own form (OnCallSubmissionService). Open to the unit's staff of
+    type or Friday rank and the on-call shift the member submits for it, plus
+    the month's general comment. On-call constraints have their own form
+    (OnCallSubmissionService). Open to the unit's staff of
     any type and, in a nurtured unit, to the residents rotating into it that month: they submit only there, not in
     their home unit."""
 
@@ -33,12 +38,16 @@ class StaffMemberSubmissionService:
         staff_service: StaffService,
         special_date_service: SpecialDateService,
         constraint_type_service: ConstraintTypeService,
+        on_call_station_service: OnCallStationService,
+        unit_service: UnitService,
     ):
         self.repository = repository
         self.submission_metadata_service = submission_metadata_service
         self.staff_service = staff_service
         self.special_date_service = special_date_service
         self.constraint_type_service = constraint_type_service
+        self.on_call_station_service = on_call_station_service
+        self.unit_service = unit_service
 
     def _resolve_self(self, unit_id: UUID, month: str, current_user: dict) -> StaffMember:
         """The caller's staff record in the unit, else their resident record rotating into it in `month`."""
@@ -149,6 +158,40 @@ class StaffMemberSubmissionService:
         if type_ids - existing:
             raise ValueError("Constraint type not found")
 
+    def _validate_on_call_stations(self, unit_id: UUID, dated_entries: list[StaffMemberSubmissionEntry]):
+        """A submitted on-call shift must be at an active on-call station of the unit's division."""
+        station_ids = {e.on_call_station_id for e in dated_entries if e.on_call_station_id is not None}
+        if not station_ids:
+            return
+        unit = self.unit_service.get_unit_details(unit_id)
+        if not unit:
+            raise ValueError("Unit not found")
+        existing = self.on_call_station_service.get_by_ids(list(station_ids), unit["division_id"], include_deleted=False)
+        if station_ids - set(existing.keys()):
+            raise ValueError("On-call station not found")
+
+    def pull_on_call_shifts(self, unit_id: UUID, month: str, pulled_by: Optional[UUID]) -> list[SubmittedOnCallShiftResponse]:
+        """The on-call shifts the unit's members submitted for the month, each with the member's own unit (whose roster
+        holds their shifts), and marks the month's on-call shifts as pulled. The roster itself isn't changed: the
+        on-call scheduling page puts the shifts in its draft."""
+        rows = self.repository.get_on_call_shifts(unit_id, month)
+        members = self.staff_service.get_members_by_ids({row.staff_member_id for row in rows})
+        unit_by_member = {member.id: member.unit_id for member in members}
+        shifts = [
+            SubmittedOnCallShiftResponse(
+                unit_id=unit_by_member[row.staff_member_id], staff_member_id=row.staff_member_id,
+                date=row.date, on_call_station_id=row.on_call_station_id,
+            )
+            for row in rows
+            if row.staff_member_id in unit_by_member
+        ]
+        self.submission_metadata_service.mark_pulled(unit_id, month, SubmissionFeature.on_call, pulled_by)
+        logger.info(
+            "Pulled %d submitted on-call shifts (unit_id=%s, month=%s) by %s",
+            len(shifts), unit_id, month, get_current_user_label(),
+        )
+        return shifts
+
     def update_member_month(
         self, unit_id: UUID, month: str, data: MemberMonthlySubmissionUpdate, current_user: dict, empty: bool = False,
     ):
@@ -167,10 +210,14 @@ class StaffMemberSubmissionService:
         if len(seen_dates) != len(dated_entries):
             raise ValueError("Only one submission entry is allowed per date")
 
-        if any(e.constraint_type_id is not None or e.rank is not None for e in dated_entries):
+        if any(
+            e.constraint_type_id is not None or e.rank is not None or e.on_call_station_id is not None
+            for e in dated_entries
+        ):
             self.submission_metadata_service.assert_window_open(unit_id, month, SubmissionScope.SCHEDULE)
 
         self._validate_constraint_types(unit_id, dated_entries)
+        self._validate_on_call_stations(unit_id, dated_entries)
         self._validate_friday_ranks(unit_id, month, dated_entries)
 
         rows = self.repository.upsert_many(unit_id, staff_member.id, month, data.entries, submitted_empty=empty)
