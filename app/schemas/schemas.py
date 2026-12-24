@@ -1300,6 +1300,29 @@ class PullSubmissionsResponse(SnakeCaseModel):
     user_comments: List[ConstraintUserComments]
 
 
+class SubmittedOnCallShiftResponse(SnakeCaseModel):
+    """An on-call shift a staff member submitted with their daily requests. `unit_id`: the member's own unit, whose
+    roster holds their shifts."""
+    unit_id: UUID
+    staff_member_id: UUID
+    date: dt.date
+    on_call_station_id: int
+
+
+class OnCallSubmitterResponse(SnakeCaseModel):
+    """A staff member who submitted their daily requests for the month, with their own unit (whose roster holds their
+    shifts)."""
+    unit_id: UUID
+    staff_member_id: UUID
+
+
+class OnCallShiftsPullResponse(SnakeCaseModel):
+    """A pull of the submitted on-call shifts: the shifts, and who submitted — whose roster shifts are replaced by
+    theirs, none included."""
+    shifts: List[SubmittedOnCallShiftResponse]
+    submitters: List[OnCallSubmitterResponse]
+
+
 class ConstraintHistoryResponse(SnakeCaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -1382,6 +1405,8 @@ class SubmissionWindowResponse(SnakeCaseModel):
 class StaffMemberSubmissionEntry(SnakeCaseModel):
     date: Optional[dt.date] = None  # None => the month's general-comment row
     constraint_type_id: Optional[int] = None
+    # The on-call shift the member submits for the date — independent of the constraint type.
+    on_call_station_id: Optional[int] = None
     comment: Optional[str] = Field(None, max_length=1024)
     rank: Optional[int] = Field(None, ge=1, le=MAX_FRIDAY_RANK)
 
@@ -1389,6 +1414,8 @@ class StaffMemberSubmissionEntry(SnakeCaseModel):
     def _rank_without_type(self):
         if self.rank is not None and (self.date is None or self.constraint_type_id is not None):
             raise ValueError("A Friday rank needs a date and no constraint type")
+        if self.on_call_station_id is not None and self.date is None:
+            raise ValueError("An on-call shift needs a date")
         return self
 
 
@@ -1498,7 +1525,7 @@ class StaffMemberSubmissionResponse(SnakeCaseModel):
     month: str
     date: Optional[dt.date] = None
     constraint_type_id: Optional[int] = None
-    # Legacy, read-only: on-call station requests from before the on-call constraints form.
+    # The on-call shift the member submitted for the date.
     on_call_station_id: Optional[int] = None
     comment: Optional[str] = None
     rank: Optional[int] = None

@@ -28,6 +28,7 @@ from app.schemas.schemas import (
     OnCallDailyStaffingResponse,
     OnCallReplacementRequest,
     OnCallReplacementResponse,
+    OnCallShiftsPullResponse,
     UserResponse,
 )
 from app.services.on_call_shift_service import OnCallShiftService, OnCallStationDivisionMismatchError
@@ -43,6 +44,7 @@ from app.services.on_call_settings_service import (
 from app.services.on_call_privacy_service import OnCallPrivacyService
 from app.services.on_call_generation_service import OnCallGenerationError, OnCallGenerationService
 from app.services.unit_service import UnitService
+from app.services.staff_member_submission_service import StaffMemberSubmissionService
 from app.services.authorization_service import DIVISION_ADMIN_ROLES, AuthorizationService, AuthorizationError
 from app.repositories.on_call_shift_repository import MONTH_PATTERN, OnCallVersionConflictError
 from app.dependencies import (
@@ -56,6 +58,7 @@ from app.dependencies import (
     get_on_call_generation_service,
     get_unit_service,
     get_authorization_service,
+    get_staff_member_submission_service,
 )
 from app.context import bind_current_user
 
@@ -170,6 +173,24 @@ def update_on_call_shifts(
         return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"error": e.code, "message": e.message})
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post("/pull-submissions", response_model=OnCallShiftsPullResponse)
+def pull_on_call_shift_submissions(
+    unit_id: UUID, month: str,
+    submission_service: StaffMemberSubmissionService = Depends(get_staff_member_submission_service),
+    settings_service: OnCallSettingsService = Depends(get_on_call_settings_service),
+    unit_service: UnitService = Depends(get_unit_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    current_user: dict = Depends(bind_current_user),
+):
+    """The on-call shifts the unit's members submitted with their daily requests for the month, and those the previous
+    pull brought in that are no longer submitted, for the on-call scheduling page to apply to its draft; marks the
+    pull. The roster isn't changed here."""
+    _validate_month(month)
+    user = authz.get_logged_in_user_or_raise(current_user)
+    authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
+    return submission_service.pull_on_call_shifts(unit_id, month, user.id)
 
 
 # --- Per-day station changes: a unit adds / removes stations it populates on a day ---

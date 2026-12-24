@@ -12,11 +12,11 @@ from app.context import get_current_user_label
 
 logger = logging.getLogger(__name__)
 
-# Which scope's row tracks each feature's pulls. SubmissionFeature.on_call
-# (the old on-call station requests pull) is no longer pulled; its key stays
-# readable in past months' pull_information.
+# Which scope's row tracks each feature's pulls. SubmissionFeature.on_call is the pull of the on-call shifts
+# submitted with the daily requests, so it's on the daily window's row.
 FEATURE_SCOPES = {
     SubmissionFeature.constraints: SubmissionScope.SCHEDULE,
+    SubmissionFeature.on_call: SubmissionScope.SCHEDULE,
     SubmissionFeature.on_call_constraints: SubmissionScope.ON_CALL,
 }
 

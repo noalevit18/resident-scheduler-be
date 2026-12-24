@@ -78,6 +78,9 @@ class FakeSubmissionRepository:
     def get_submitted_staff_ids(self, unit_id: UUID, month: str) -> set[UUID]:
         return {member_id for unit, member_id, saved_month in self.saved if (unit, saved_month) == (unit_id, month)}
 
+    def clear_on_call_shifts_in_other_units(self, unit_id: UUID, staff_member_id: UUID, month: str) -> int:
+        return 0
+
     def upsert_many(
         self, unit_id: UUID, staff_member_id: UUID, month: str, entries: list, submitted_empty: bool = False,
     ) -> list[Any]:
@@ -94,6 +97,8 @@ def _service() -> tuple[StaffMemberSubmissionService, FakeSubmissionRepository]:
         StaffService(FakeStaffRepository(), users, SimpleNamespace()),  # type: ignore[arg-type]
         SimpleNamespace(),  # type: ignore[arg-type]
         SimpleNamespace(get_existing_ids_for_unit=lambda *args: set()),  # type: ignore[arg-type]
+        SimpleNamespace(),  # type: ignore[arg-type]
+        SimpleNamespace(),  # type: ignore[arg-type]
     )
     return service, repository
 
