@@ -52,16 +52,13 @@ class StaffMemberSubmissionMetadataRepository:
 
     def mark_pulled(
         self, unit_id: UUID, month: str, scope: SubmissionScope, feature: SubmissionFeature, pulled_by: Optional[UUID],
-        details: Optional[dict] = None,
     ):
-        """Records the pull of `feature`; `details` are kept with it (e.g. what was pulled)."""
         row = self.get_by_unit_month(unit_id, month, scope)
         if not row:
             return None
         row.pull_information = {
             **row.pull_information,
             feature.value: {
-                **(details or {}),
                 "pulled_at": datetime.now(timezone.utc).isoformat(),
                 "pulled_by": str(pulled_by) if pulled_by else None,
             },

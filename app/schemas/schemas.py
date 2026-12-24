@@ -1309,11 +1309,18 @@ class SubmittedOnCallShiftResponse(SnakeCaseModel):
     on_call_station_id: int
 
 
+class OnCallSubmitterResponse(SnakeCaseModel):
+    """A staff member who submitted their daily requests for the month, with their own unit (whose roster holds their
+    shifts)."""
+    unit_id: UUID
+    staff_member_id: UUID
+
+
 class OnCallShiftsPullResponse(SnakeCaseModel):
-    """A pull of the submitted on-call shifts: those submitted now, and those the previous pull brought in that are no
-    longer submitted (the member removed or changed them)."""
+    """A pull of the submitted on-call shifts: the shifts, and who submitted — whose roster shifts are replaced by
+    theirs, none included."""
     shifts: List[SubmittedOnCallShiftResponse]
-    removed: List[SubmittedOnCallShiftResponse]
+    submitters: List[OnCallSubmitterResponse]
 
 
 class ConstraintHistoryResponse(SnakeCaseModel):

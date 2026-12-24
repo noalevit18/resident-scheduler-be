@@ -61,22 +61,14 @@ class StaffMemberSubmissionMetadataService:
             )
         return cleared
 
-    def mark_pulled(
-        self, unit_id: UUID, month: str, feature: SubmissionFeature, pulled_by: Optional[UUID],
-        details: Optional[dict] = None,
-    ):
+    def mark_pulled(self, unit_id: UUID, month: str, feature: SubmissionFeature, pulled_by: Optional[UUID]):
         scope = FEATURE_SCOPES[feature]
-        row = self.repository.mark_pulled(unit_id, month, scope, feature, pulled_by, details)
+        row = self.repository.mark_pulled(unit_id, month, scope, feature, pulled_by)
         logger.info(
             "Marked %s submission window as pulled (unit_id=%s, month=%s, feature=%s) by %s",
             scope.value, unit_id, month, feature.value, get_current_user_label(),
         )
         return row
-
-    def get_pull_details(self, unit_id: UUID, month: str, feature: SubmissionFeature) -> dict:
-        """What the last pull of `feature` recorded for the unit+month; empty if it never pulled."""
-        row = self.repository.get_by_unit_month(unit_id, month, FEATURE_SCOPES[feature])
-        return dict(((row.pull_information if row else None) or {}).get(feature.value, {}))
 
     def get_pulled_at(self, unit_id: UUID, month: str, feature: SubmissionFeature) -> Optional[datetime]:
         """When the unit last pulled the month's submissions of `feature`; None if it never did."""

@@ -14,7 +14,7 @@ from app.services.staff_service import StaffService
 from app.services.unit_service import UnitService
 from app.services.authorization_service import AuthorizationError
 from app.schemas.schemas import (
-    MemberMonthlySubmissionUpdate, OnCallShiftsPullResponse, StaffMemberSubmissionEntry, SubmissionFeature,
+    MemberMonthlySubmissionUpdate, OnCallShiftsPullResponse, OnCallSubmitterResponse, StaffMemberSubmissionEntry, SubmissionFeature,
     SubmittedOnCallShiftResponse,
 )
 from app.context import get_current_user_label
@@ -172,40 +172,36 @@ class StaffMemberSubmissionService:
             raise ValueError("On-call station not found")
 
     def pull_on_call_shifts(self, unit_id: UUID, month: str, pulled_by: Optional[UUID]) -> OnCallShiftsPullResponse:
-        """The on-call shifts submitted in the unit for the month, or by its own members in any unit, and those the
-        previous pull brought in that are no longer submitted — each with the member's own unit, whose roster holds their shifts. Records what was
-        pulled with the pull. The roster itself isn't changed: the on-call scheduling page applies both to its draft."""
+        """The month's submitted on-call shifts, of those who submitted their daily requests in the unit or of its own
+        members who submitted in any unit — with who submitted, so their roster shifts are replaced by these (none
+        too). Each comes with the member's own unit, whose roster holds their shifts. The roster itself isn't changed
+        here: the on-call scheduling page applies the pull to its draft."""
+        submitter_ids = self.repository.get_on_call_submitter_ids(unit_id, month)
         rows = self.repository.get_on_call_shifts(unit_id, month)
-        current = {(row.staff_member_id, row.date, row.on_call_station_id) for row in rows}
-        previous = {
-            (UUID(staff_id), date.fromisoformat(day), station_id)
-            for staff_id, day, station_id in self.submission_metadata_service.get_pull_details(
-                unit_id, month, SubmissionFeature.on_call,
-            ).get("shifts", [])
-        }
-        removed = previous - current
-        members = self.staff_service.get_members_by_ids({staff_id for staff_id, _, _ in current | removed})
+        members = self.staff_service.get_members_by_ids(submitter_ids | {row.staff_member_id for row in rows})
         unit_by_member = {member.id: member.unit_id for member in members}
-
-        def to_responses(shifts: set[tuple[UUID, date, int]]) -> list[SubmittedOnCallShiftResponse]:
-            return [
+        shifts = sorted(
+            {(row.staff_member_id, row.date, row.on_call_station_id) for row in rows},
+            key=lambda shift: (shift[1], str(shift[0])),
+        )
+        self.submission_metadata_service.mark_pulled(unit_id, month, SubmissionFeature.on_call, pulled_by)
+        response = OnCallShiftsPullResponse(
+            shifts=[
                 SubmittedOnCallShiftResponse(
                     unit_id=unit_by_member[staff_id], staff_member_id=staff_id, date=day, on_call_station_id=station_id,
                 )
-                for staff_id, day, station_id in sorted(shifts, key=lambda shift: (shift[1], str(shift[0])))
+                for staff_id, day, station_id in shifts
                 if staff_id in unit_by_member
-            ]
-
-        self.submission_metadata_service.mark_pulled(
-            unit_id, month, SubmissionFeature.on_call, pulled_by,
-            {"shifts": [[str(staff_id), day.isoformat(), station_id] for staff_id, day, station_id in sorted(
-                current, key=lambda shift: (shift[1], str(shift[0])),
-            )]},
+            ],
+            submitters=[
+                OnCallSubmitterResponse(unit_id=unit_by_member[staff_id], staff_member_id=staff_id)
+                for staff_id in sorted(submitter_ids, key=str)
+                if staff_id in unit_by_member
+            ],
         )
-        response = OnCallShiftsPullResponse(shifts=to_responses(current), removed=to_responses(removed))
         logger.info(
-            "Pulled %d submitted on-call shifts, %d no longer submitted (unit_id=%s, month=%s) by %s",
-            len(response.shifts), len(response.removed), unit_id, month, get_current_user_label(),
+            "Pulled %d submitted on-call shifts of %d submitters (unit_id=%s, month=%s) by %s",
+            len(response.shifts), len(response.submitters), unit_id, month, get_current_user_label(),
         )
         return response
 

@@ -26,12 +26,23 @@ class StaffMemberSubmissionRepository:
             StaffMemberSubmission.month == month,
         ).all()
 
-    def get_on_call_shifts(self, unit_id: UUID, month: str):
-        """The month's dated rows that carry a submitted on-call shift: those submitted in the unit, and those its own
-        members submitted in another unit (e.g. the one they rotate into)."""
+    def _in_unit_or_by_its_members(self, unit_id: UUID):
+        """Submissions in the unit, or by its own members in another unit (e.g. the one they rotate into)."""
         own_member_ids = select(StaffMember.id).where(StaffMember.unit_id == unit_id)
+        return or_(StaffMemberSubmission.unit_id == unit_id, StaffMemberSubmission.staff_member_id.in_(own_member_ids))
+
+    def get_on_call_submitter_ids(self, unit_id: UUID, month: str) -> set[UUID]:
+        """Who submitted their daily requests for the month, in the unit or (its own members) in any unit."""
+        rows = self.db.query(StaffMemberSubmission.staff_member_id).filter(
+            self._in_unit_or_by_its_members(unit_id),
+            StaffMemberSubmission.month == month,
+        ).distinct().all()
+        return {row[0] for row in rows}
+
+    def get_on_call_shifts(self, unit_id: UUID, month: str):
+        """The month's dated rows that carry a submitted on-call shift, in the unit or by its own members in any unit."""
         return self.db.query(StaffMemberSubmission).filter(
-            or_(StaffMemberSubmission.unit_id == unit_id, StaffMemberSubmission.staff_member_id.in_(own_member_ids)),
+            self._in_unit_or_by_its_members(unit_id),
             StaffMemberSubmission.month == month,
             StaffMemberSubmission.date.isnot(None),
             StaffMemberSubmission.on_call_station_id.isnot(None),
