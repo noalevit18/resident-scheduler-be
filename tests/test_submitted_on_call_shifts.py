@@ -33,9 +33,10 @@ class FakeSubmissionRepository:
 
 
 class FakeMetadataService:
-    def __init__(self) -> None:
+    def __init__(self, previous_pull: Optional[dict] = None) -> None:
         self.opened_checks = 0
-        self.pulled: list[tuple[UUID, str, SubmissionFeature, Optional[UUID]]] = []
+        self.pulled: list[tuple[UUID, str, SubmissionFeature, Optional[UUID], Optional[dict]]] = []
+        self.previous_pull = previous_pull or {}
 
     def assert_window_open(self, *args: Any) -> None:
         self.opened_checks += 1
@@ -43,8 +44,15 @@ class FakeMetadataService:
     def get_friday_mode(self, *args: Any) -> None:
         return None
 
-    def mark_pulled(self, unit_id: UUID, month: str, feature: SubmissionFeature, pulled_by: Optional[UUID]) -> None:
-        self.pulled.append((unit_id, month, feature, pulled_by))
+    def mark_pulled(
+        self, unit_id: UUID, month: str, feature: SubmissionFeature, pulled_by: Optional[UUID],
+        details: Optional[dict] = None,
+    ) -> None:
+        self.pulled.append((unit_id, month, feature, pulled_by, details))
+
+    def get_pull_details(self, unit_id: UUID, month: str, feature: SubmissionFeature) -> dict:
+        assert feature == SubmissionFeature.on_call
+        return self.previous_pull
 
 
 class FakeStaffService:
@@ -106,7 +114,7 @@ def test_an_on_call_shift_needs_a_date() -> None:
         StaffMemberSubmissionEntry(date=None, on_call_station_id=STATION)
 
 
-def test_pull_returns_the_submitted_shifts_with_each_member_unit_and_marks_the_pull() -> None:
+def test_pull_returns_the_submitted_shifts_with_each_member_unit_and_records_them() -> None:
     rows = [
         SimpleNamespace(staff_member_id=MEMBER.id, date=date(2099, 1, 3), on_call_station_id=STATION),
         SimpleNamespace(staff_member_id=ROTATING.id, date=date(2099, 1, 4), on_call_station_id=STATION),
@@ -114,9 +122,30 @@ def test_pull_returns_the_submitted_shifts_with_each_member_unit_and_marks_the_p
     ]
     metadata = FakeMetadataService()
     puller = uuid4()
-    shifts = _service(FakeSubmissionRepository(rows), metadata).pull_on_call_shifts(UNIT, MONTH, puller)
-    assert [(shift.unit_id, shift.staff_member_id, shift.date) for shift in shifts] == [
+    result = _service(FakeSubmissionRepository(rows), metadata).pull_on_call_shifts(UNIT, MONTH, puller)
+    assert [(shift.unit_id, shift.staff_member_id, shift.date) for shift in result.shifts] == [
         (UNIT, MEMBER.id, date(2099, 1, 3)),
         (HOME, ROTATING.id, date(2099, 1, 4)),
     ]
-    assert metadata.pulled == [(UNIT, MONTH, SubmissionFeature.on_call, puller)]
+    assert result.removed == []
+    (unit_id, month, feature, pulled_by, details) = metadata.pulled[0]
+    assert (unit_id, month, feature, pulled_by) == (UNIT, MONTH, SubmissionFeature.on_call, puller)
+    assert [str(MEMBER.id), "2099-01-03", STATION] in details["shifts"]  # type: ignore[index]
+
+
+def test_pull_reports_the_shifts_pulled_before_that_are_no_longer_submitted() -> None:
+    previous = {"shifts": [
+        [str(MEMBER.id), "2099-01-03", STATION],  # still submitted
+        [str(MEMBER.id), "2099-01-10", STATION],  # removed by the member
+        [str(ROTATING.id), "2099-01-04", DELETED_STATION],  # changed to another station
+    ]}
+    rows = [
+        SimpleNamespace(staff_member_id=MEMBER.id, date=date(2099, 1, 3), on_call_station_id=STATION),
+        SimpleNamespace(staff_member_id=ROTATING.id, date=date(2099, 1, 4), on_call_station_id=STATION),
+    ]
+    result = _service(FakeSubmissionRepository(rows), FakeMetadataService(previous)).pull_on_call_shifts(UNIT, MONTH, None)
+    assert [(shift.staff_member_id, shift.date, shift.on_call_station_id) for shift in result.removed] == [
+        (ROTATING.id, date(2099, 1, 4), DELETED_STATION),
+        (MEMBER.id, date(2099, 1, 10), STATION),
+    ]
+    assert len(result.shifts) == 2

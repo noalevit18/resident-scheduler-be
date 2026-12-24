@@ -1309,6 +1309,13 @@ class SubmittedOnCallShiftResponse(SnakeCaseModel):
     on_call_station_id: int
 
 
+class OnCallShiftsPullResponse(SnakeCaseModel):
+    """A pull of the submitted on-call shifts: those submitted now, and those the previous pull brought in that are no
+    longer submitted (the member removed or changed them)."""
+    shifts: List[SubmittedOnCallShiftResponse]
+    removed: List[SubmittedOnCallShiftResponse]
+
+
 class ConstraintHistoryResponse(SnakeCaseModel):
     model_config = ConfigDict(from_attributes=True)
 

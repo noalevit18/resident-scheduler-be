@@ -28,7 +28,7 @@ from app.schemas.schemas import (
     OnCallDailyStaffingResponse,
     OnCallReplacementRequest,
     OnCallReplacementResponse,
-    SubmittedOnCallShiftResponse,
+    OnCallShiftsPullResponse,
     UserResponse,
 )
 from app.services.on_call_shift_service import OnCallShiftService, OnCallStationDivisionMismatchError
@@ -175,7 +175,7 @@ def update_on_call_shifts(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@router.post("/pull-submissions", response_model=list[SubmittedOnCallShiftResponse])
+@router.post("/pull-submissions", response_model=OnCallShiftsPullResponse)
 def pull_on_call_shift_submissions(
     unit_id: UUID, month: str,
     submission_service: StaffMemberSubmissionService = Depends(get_staff_member_submission_service),
@@ -184,8 +184,9 @@ def pull_on_call_shift_submissions(
     authz: AuthorizationService = Depends(get_authorization_service),
     current_user: dict = Depends(bind_current_user),
 ):
-    """The on-call shifts the unit's members submitted with their daily requests for the month, for the on-call
-    scheduling page to put in its draft; marks them as pulled. The roster isn't changed here."""
+    """The on-call shifts the unit's members submitted with their daily requests for the month, and those the previous
+    pull brought in that are no longer submitted, for the on-call scheduling page to apply to its draft; marks the
+    pull. The roster isn't changed here."""
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
     authorize_unit_on_call_write(user, unit_id, authz, unit_service, settings_service)
