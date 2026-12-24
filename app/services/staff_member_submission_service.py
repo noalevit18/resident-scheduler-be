@@ -172,8 +172,8 @@ class StaffMemberSubmissionService:
             raise ValueError("On-call station not found")
 
     def pull_on_call_shifts(self, unit_id: UUID, month: str, pulled_by: Optional[UUID]) -> OnCallShiftsPullResponse:
-        """The on-call shifts the unit's members submitted for the month, and those the previous pull brought in that
-        they no longer submit — each with the member's own unit, whose roster holds their shifts. Records what was
+        """The on-call shifts submitted in the unit for the month, or by its own members in any unit, and those the
+        previous pull brought in that are no longer submitted — each with the member's own unit, whose roster holds their shifts. Records what was
         pulled with the pull. The roster itself isn't changed: the on-call scheduling page applies both to its draft."""
         rows = self.repository.get_on_call_shifts(unit_id, month)
         current = {(row.staff_member_id, row.date, row.on_call_station_id) for row in rows}
@@ -237,6 +237,12 @@ class StaffMemberSubmissionService:
         self._validate_on_call_stations(unit_id, dated_entries)
         self._validate_friday_ranks(unit_id, month, dated_entries)
 
+        # A member's on-call shifts for a month are the ones of their latest submission: those submitted before in
+        # another unit (e.g. their home unit, before a rotation was set) are taken off with this save.
+        cleared = self.repository.clear_on_call_shifts_in_other_units(unit_id, staff_member.id, month)
+        if cleared:
+            logger.info("Cleared %d on-call shifts staff_member_id=%s submitted for %s outside unit_id=%s",
+                        cleared, staff_member.id, month, unit_id)
         rows = self.repository.upsert_many(unit_id, staff_member.id, month, data.entries, submitted_empty=empty)
         logger.info(
             "Updated %d submission entries (unit_id=%s, staff_member_id=%s, month=%s, empty=%s) by %s",

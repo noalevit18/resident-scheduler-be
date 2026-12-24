@@ -2,9 +2,10 @@ from datetime import datetime, timezone
 from typing import List
 from uuid import UUID
 
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.models.models import StaffMemberSubmission
+from app.models.models import StaffMember, StaffMemberSubmission
 from app.schemas.schemas import StaffMemberSubmissionEntry
 
 
@@ -26,13 +27,35 @@ class StaffMemberSubmissionRepository:
         ).all()
 
     def get_on_call_shifts(self, unit_id: UUID, month: str):
-        """The unit+month's dated rows that carry a submitted on-call shift."""
+        """The month's dated rows that carry a submitted on-call shift: those submitted in the unit, and those its own
+        members submitted in another unit (e.g. the one they rotate into)."""
+        own_member_ids = select(StaffMember.id).where(StaffMember.unit_id == unit_id)
         return self.db.query(StaffMemberSubmission).filter(
-            StaffMemberSubmission.unit_id == unit_id,
+            or_(StaffMemberSubmission.unit_id == unit_id, StaffMemberSubmission.staff_member_id.in_(own_member_ids)),
             StaffMemberSubmission.month == month,
             StaffMemberSubmission.date.isnot(None),
             StaffMemberSubmission.on_call_station_id.isnot(None),
         ).order_by(StaffMemberSubmission.date).all()
+
+    def clear_on_call_shifts_in_other_units(self, unit_id: UUID, staff_member_id: UUID, month: str) -> int:
+        """Takes the member's on-call shifts for the month off their submissions in units other than `unit_id`; a row
+        left with nothing is deleted. Not committed: it goes with the next commit (the new submission's). Returns how
+        many shifts were taken off."""
+        rows = self.db.query(StaffMemberSubmission).filter(
+            StaffMemberSubmission.unit_id != unit_id,
+            StaffMemberSubmission.staff_member_id == staff_member_id,
+            StaffMemberSubmission.month == month,
+            StaffMemberSubmission.date.isnot(None),
+            StaffMemberSubmission.on_call_station_id.isnot(None),
+        ).all()
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            if row.constraint_type_id is None and row.rank is None and not row.comment:
+                self.db.delete(row)
+            else:
+                row.on_call_station_id = None
+                row.updated_at = now
+        return len(rows)
 
     def get_submitted_staff_ids(self, unit_id: UUID, month: str):
         rows = self.db.query(StaffMemberSubmission.staff_member_id).filter(

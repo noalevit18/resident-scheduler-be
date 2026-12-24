@@ -20,12 +20,20 @@ class FakeSubmissionRepository:
     def __init__(self, on_call_rows: Optional[list[Any]] = None) -> None:
         self.saved: list[list[StaffMemberSubmissionEntry]] = []
         self.on_call_rows = on_call_rows or []
+        self.cleared_elsewhere: list[tuple[UUID, UUID, str]] = []
+        self.calls: list[str] = []
+
+    def clear_on_call_shifts_in_other_units(self, unit_id: UUID, staff_member_id: UUID, month: str) -> int:
+        self.cleared_elsewhere.append((unit_id, staff_member_id, month))
+        self.calls.append("clear")
+        return 0
 
     def upsert_many(
         self, unit_id: UUID, staff_member_id: UUID, month: str, entries: list[StaffMemberSubmissionEntry],
         submitted_empty: bool = False,
     ) -> list[Any]:
         self.saved.append(entries)
+        self.calls.append("upsert")
         return []
 
     def get_on_call_shifts(self, unit_id: UUID, month: str) -> list[Any]:
@@ -100,6 +108,13 @@ def test_submits_an_on_call_shift_in_the_open_window() -> None:
     _service(repository, metadata).update_member_month(UNIT, MONTH, _update(STATION), {"id": "user"})
     assert metadata.opened_checks == 1
     assert repository.saved[0][0].on_call_station_id == STATION
+
+
+def test_a_submission_takes_off_the_shifts_submitted_before_in_other_units() -> None:
+    repository, metadata = FakeSubmissionRepository(), FakeMetadataService()
+    _service(repository, metadata).update_member_month(UNIT, MONTH, _update(STATION), {"id": "user"})
+    assert repository.cleared_elsewhere == [(UNIT, MEMBER.id, MONTH)]
+    assert repository.calls == ["clear", "upsert"]
 
 
 def test_refuses_a_station_that_is_not_an_active_one_of_the_division() -> None:
