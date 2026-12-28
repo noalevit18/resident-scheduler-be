@@ -11,7 +11,6 @@ from app.schemas.schemas import (
     ConstraintResponse,
     MonthlyConstraintsResponse,
     PullSubmissionsResponse,
-    RotatedOutConstraintsResponse,
     ConstraintHistoryResponse,
     MonthlyConstraintsUpdate,
 )
@@ -79,22 +78,6 @@ def update_constraints(
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"error": e.code, "message": e.message})
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-
-
-@router.get("/rotatedOut", response_model=RotatedOutConstraintsResponse)
-def get_rotated_out_constraints(
-    unit_id: UUID, month: str,
-    service: ConstraintService = Depends(get_constraint_service),
-    authz: AuthorizationService = Depends(get_authorization_service),
-    current_user: dict = Depends(bind_current_user),
-):
-    """The constraints that the unit's own residents have this month in the nurtured units they rotate into, where they
-    submit their requests: a request is listed once that unit has pulled it. For the (home) unit's admins only."""
-    _validate_month(month)
-    user = authz.get_logged_in_user_or_raise(current_user)
-    authz.authorize_unit(user, unit_id)
-    authz.require_admin_role(user)
-    return service.get_rotated_out_constraints(unit_id, month)
 
 
 @router.get("/history", response_model=list[ConstraintHistoryResponse])

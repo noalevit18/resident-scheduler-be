@@ -1281,20 +1281,6 @@ class MonthlyOnCallConstraintsResponse(SnakeCaseModel):
     version: int = 0
 
 
-class RotatedOutConstraintResponse(SnakeCaseModel):
-    """A constraint, or a date's Friday ranks (`type_id` null), of residents rotating out to nurtured unit `unit_id`."""
-    unit_id: UUID
-    type_id: Optional[int] = None
-    date: date
-    staff_member_ids: List[UUID]
-    staff_member_ranks: Dict[UUID, int] = Field(default_factory=dict)
-
-
-class RotatedOutConstraintsResponse(SnakeCaseModel):
-    constraints: List[RotatedOutConstraintResponse]
-    user_comments: List[ConstraintUserComments]
-
-
 class PullSubmissionsResponse(SnakeCaseModel):
     constraints: List[ConstraintResponse]
     user_comments: List[ConstraintUserComments]

@@ -28,9 +28,8 @@ class StaffMemberSubmissionService:
     """The daily schedule's self-serve submission form: a date's constraint
     type or Friday rank and the on-call shift the member submits for it, plus
     the month's general comment. On-call constraints have their own form
-    (OnCallSubmissionService). Open to the unit's staff of
-    any type and, in a nurtured unit, to the residents rotating into it that month: they submit only there, not in
-    their home unit."""
+    (OnCallSubmissionService). Every member submits in their own unit, of any
+    staff type, also in the months they rotate into a nurtured unit."""
 
     def __init__(
         self,
@@ -51,18 +50,16 @@ class StaffMemberSubmissionService:
         self.unit_service = unit_service
 
     def _resolve_self(self, unit_id: UUID, month: str, current_user: dict) -> StaffMember:
-        """The caller's staff record in the unit, else their resident record rotating into it in `month`."""
-        member = (
-            self.staff_service.find_logged_in_member(unit_id, month, current_user)
-            or self.staff_service.find_logged_in_rotational_resident(unit_id, month, current_user)
-        )
+        """The caller's own staff record in the unit."""
+        member = self.staff_service.find_logged_in_member(unit_id, month, current_user)
         if member is None:
             raise ValueError("Logged-in user has no staff member record in this unit")
         return member
 
-    def is_rotational_resident(self, unit_id: UUID, month: str, current_user: dict) -> bool:
-        """Whether the caller rotates into nurtured unit `unit_id` in `month` from another unit."""
-        return self.staff_service.find_logged_in_rotational_resident(unit_id, month, current_user) is not None
+    def is_own_member(self, unit_id: UUID, month: str, current_user: dict) -> bool:
+        """Whether the caller has a staff record of their own in the unit (e.g. a resident of it whose user account is
+        of the nurtured unit they rotate into)."""
+        return self.staff_service.find_logged_in_member(unit_id, month, current_user) is not None
 
     def get_member_month(
         self, unit_id: UUID, month: str, current_user: dict, staff_member_id: Optional[UUID] = None,
@@ -96,17 +93,12 @@ class StaffMemberSubmissionService:
         return self.repository.has_member_submitted(unit_id, staff_member.id, month)
 
     def get_submission_status(self, unit_id: UUID, month: str):
-        """One row per staff member who submits in the unit this month, flagging
-        whether they have submitted anything (any entry, including the general
-        comment) yet: its own staff and the residents rotating into it. Its own
-        residents rotating into a nurtured unit submit there, so they're listed
-        only if they submitted here."""
+        """One row per staff member of the unit, flagging whether they have
+        submitted anything (any entry, including the general comment) yet for
+        the month: all its own staff, those rotating into a nurtured unit too.
+        The residents rotating into the unit submit in their own units."""
         submitted_ids = self.repository.get_submitted_staff_ids(unit_id, month)
-        rotated_out_ids = self.staff_service.get_rotated_out_ids(unit_id, month)
-        members = [
-            m for m in self.staff_service.get_all_members(unit_id)
-            if m.id not in rotated_out_ids or m.id in submitted_ids
-        ] + self.staff_service.get_rotational_residents(unit_id, month)
+        members = self.staff_service.get_all_members(unit_id)
         return [
             {"staff_member_id": m.id, "name": m.name, "submitted": m.id in submitted_ids}
             for m in members
@@ -209,10 +201,6 @@ class StaffMemberSubmissionService:
         self, unit_id: UUID, month: str, data: MemberMonthlySubmissionUpdate, current_user: dict, empty: bool = False,
     ):
         staff_member = self._resolve_self(unit_id, month, current_user)
-        if staff_member.unit_id == unit_id and self.staff_service.is_rotated_out(staff_member, month):
-            logger.info("Refused a home-unit submission of rotating resident %s (unit_id=%s, month=%s)",
-                        staff_member.id, unit_id, month)
-            raise AuthorizationError("This month's requests are submitted in the unit you rotate into")
 
         general_comment_entries = [e for e in data.entries if e.date is None]
         if len(general_comment_entries) > 1:
@@ -234,7 +222,8 @@ class StaffMemberSubmissionService:
         self._validate_friday_ranks(unit_id, month, dated_entries)
 
         # A member's on-call shifts for a month are the ones of their latest submission: those submitted before in
-        # another unit (e.g. their home unit, before a rotation was set) are taken off with this save.
+        # another unit (e.g. a nurtured unit, where residents rotating into it used to submit) are taken off with this
+        # save.
         cleared = self.repository.clear_on_call_shifts_in_other_units(unit_id, staff_member.id, month)
         if cleared:
             logger.info("Cleared %d on-call shifts staff_member_id=%s submitted for %s outside unit_id=%s",

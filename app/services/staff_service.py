@@ -58,21 +58,10 @@ class StaffService:
             and is_active_in_month(member.active_since, member.archived_since, month)
         ]
 
-    def get_rotated_out_ids(self, unit_id: UUID, month: str) -> set[UUID]:
-        """The unit's own staff members who work in a nurtured unit in `month`, by their rotation."""
-        return set(self.get_rotated_out_units(unit_id, month))
-
     def get_rotated_out_units(self, unit_id: UUID, month: str) -> dict[UUID, set[UUID]]:
-        """The staff members of get_rotated_out_ids, with the nurtured units each one works in."""
+        """The unit's own staff members whose rotation in effect in `month` is in another, nurtured unit, with the
+        unit (or units) each one rotates into."""
         return self.repository.get_rotated_out_units(unit_id, month)
-
-    def is_rotated_out(self, member: StaffMember, month: str) -> bool:
-        """Whether a unit's resident works in a nurtured unit instead of their own in `month`."""
-        return (
-            member.staff_type == StaffType.RESIDENT
-            and is_active_in_month(member.active_since, member.archived_since, month)
-            and member.id in self.get_rotated_out_ids(member.unit_id, month)
-        )
 
     def get_attached_on_call_external_physicians(self, unit_id: UUID, month: str) -> list[ExternalOnCallPhysician]:
         """In a nurtured unit, the other units' external physicians on call in `month` in an on-call station
@@ -135,13 +124,6 @@ class StaffService:
             ),
             default=None,
         )
-
-    def find_logged_in_rotational_resident(
-        self, unit_id: UUID, month: str, current_user: dict,
-    ) -> Optional[StaffMember]:
-        """The logged-in user's resident record of another unit, when it rotates into nurtured unit `unit_id` in `month`."""
-        user_id = self.user_service.get_logged_in_user_id(current_user)
-        return self.repository.get_rotational_resident_by_user_id(user_id, unit_id, month) if user_id else None
 
     def _check_additional_type(self, staff_type: StaffType, type_id: Optional[int], unit_id: UUID) -> None:
         """One of the unit's own staff types goes only with the type ADDITIONAL, and must be the unit's."""

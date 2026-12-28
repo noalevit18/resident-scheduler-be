@@ -125,17 +125,6 @@ class StaffRepository:
         )
         return {member.id for member in residents if is_active_in_month(member.active_since, member.archived_since, month)}
 
-    def get_rotational_resident_by_user_id(self, user_id: UUID, unit_id: UUID, month: str) -> Optional[StaffMember]:
-        """The user's resident record in another unit that rotates into nurtured unit `unit_id` in `month`, if any."""
-        records = [
-            member for member in self.db.query(StaffMember).filter(
-                StaffMember.user_id == user_id, StaffMember.unit_id != unit_id, StaffMember.staff_type == StaffType.RESIDENT,
-            )
-            if is_active_in_month(member.active_since, member.archived_since, month)
-        ]
-        rotating_ids = self.get_rotational_resident_ids([member.id for member in records], unit_id, month)
-        return next((member for member in records if member.id in rotating_ids), None)
-
     def get_rotated_out_units(self, unit_id: UUID, month: str) -> dict[UUID, set[UUID]]:
         """The unit's own staff members whose rotation in effect in `month` is in another, nurtured unit, with the
         unit (or units) each one rotates into."""
