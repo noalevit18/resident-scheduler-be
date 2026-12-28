@@ -50,9 +50,6 @@ class FakeStaffRepository:
         records = {USER: [ROTATING], MOVED_USER: [MOVED_RESIDENT, MOVED_ADDITIONAL], INTERN_USER: [INTERN]}
         return records.get(user_id, []) if unit_id == HOME else []
 
-    def get_rotational_resident_by_user_id(self, user_id: UUID, unit_id: UUID, month: str) -> Optional[Any]:
-        return ROTATING if (user_id, unit_id, month) == (USER, ICU, MONTH) else None
-
     def get_rotational_residents(self, unit_id: UUID, month: str) -> list[Any]:
         return [ROTATING, ARCHIVED] if (unit_id, month) == (ICU, MONTH) else []
 
@@ -62,8 +59,6 @@ class FakeStaffRepository:
     def get_existing_ids(self, ids: list[UUID], unit_id: UUID) -> set[UUID]:
         return {m.id for m in self.get_all(unit_id)} & set(ids)
 
-    def get_rotated_out_units(self, unit_id: UUID, month: str) -> dict[UUID, set[UUID]]:
-        return {ROTATING.id: {ICU}} if (unit_id, month) == (HOME, MONTH) else {}
 
 
 class FakeSubmissionRepository:
@@ -103,10 +98,12 @@ def _service() -> tuple[StaffMemberSubmissionService, FakeSubmissionRepository]:
     return service, repository
 
 
-def _client(role: UserRole, user_id: UUID = USER) -> tuple[TestClient, FakeSubmissionRepository]:
-    """A client logged in with the real authorization rules, as a HOME user of `role`."""
+def _client(
+    role: UserRole, user_id: UUID = USER, user_unit_id: UUID = HOME,
+) -> tuple[TestClient, FakeSubmissionRepository]:
+    """A client logged in with the real authorization rules, as a user of `role` whose account is of `user_unit_id`."""
     service, repository = _service()
-    user = SimpleNamespace(id=user_id, role=role, unit_id=HOME, division_id=DIVISION)
+    user = SimpleNamespace(id=user_id, role=role, unit_id=user_unit_id, division_id=DIVISION)
     authz = AuthorizationService(
         SimpleNamespace(get_logged_in_user=lambda current_user: user),  # type: ignore[arg-type]
         SimpleNamespace(get_unit_details=lambda unit_id: {"division_id": DIVISION}),  # type: ignore[arg-type]
@@ -121,47 +118,38 @@ def _client(role: UserRole, user_id: UUID = USER) -> tuple[TestClient, FakeSubmi
 
 
 @pytest.mark.parametrize("role", [UserRole.user, UserRole.unit_admin])
-def test_rotating_resident_submits_in_the_rotation_unit(role: UserRole) -> None:
+@pytest.mark.parametrize("month", [MONTH, OTHER_MONTH])
+def test_a_resident_submits_in_their_own_unit_also_while_rotating(role: UserRole, month: str) -> None:
     client, repository = _client(role)
-    params = {"unit_id": str(ICU), "month": MONTH}
+    params = {"unit_id": str(HOME), "month": month}
     assert client.post("/submissions", params=params, json={"entries": []}).status_code == 200
     assert client.get("/submissions", params=params).status_code == 200
-    assert repository.saved == repository.read == [(ICU, ROTATING.id, MONTH)]
-
-
-@pytest.mark.parametrize("user_id, month", [(USER, OTHER_MONTH), (STRANGER_USER, MONTH)])
-def test_not_rotating_that_month_is_denied(user_id: UUID, month: str) -> None:
-    client, repository = _client(UserRole.user, user_id)
-    with pytest.raises(AuthorizationError):
-        client.post("/submissions", params={"unit_id": str(ICU), "month": month}, json={"entries": []})
-    assert repository.saved == []
+    assert repository.saved == repository.read == [(HOME, ROTATING.id, month)]
 
 
 @pytest.mark.parametrize("role", [UserRole.user, UserRole.unit_admin])
-def test_rotating_resident_submits_at_home_only_in_the_other_months(role: UserRole) -> None:
+def test_a_rotating_resident_does_not_submit_in_the_rotation_unit(role: UserRole) -> None:
     client, repository = _client(role)
     with pytest.raises(AuthorizationError):
-        client.post("/submissions", params={"unit_id": str(HOME), "month": MONTH}, json={"entries": []})
+        client.post("/submissions", params={"unit_id": str(ICU), "month": MONTH}, json={"entries": []})
     assert repository.saved == []
-    params = {"unit_id": str(HOME), "month": OTHER_MONTH}
+
+
+def test_a_resident_whose_account_is_of_another_unit_submits_their_own_requests_in_their_unit() -> None:
+    client, repository = _client(UserRole.unit_admin, user_unit_id=ICU)
+    params = {"unit_id": str(HOME), "month": MONTH}
     assert client.post("/submissions", params=params, json={"entries": []}).status_code == 200
-    assert repository.saved == [(HOME, ROTATING.id, OTHER_MONTH)]
-
-
-def test_rotating_unit_admin_reads_only_their_own_submission_there() -> None:
-    client, repository = _client(UserRole.unit_admin)
-    params = {"unit_id": str(ICU), "month": MONTH, "staff_member_id": str(STAYING.id)}
     with pytest.raises(AuthorizationError):
-        client.get("/submissions", params=params)
+        client.get("/submissions", params={**params, "staff_member_id": str(STAYING.id)})
+    assert repository.saved == [(HOME, ROTATING.id, MONTH)]
     assert repository.read == []
 
 
-def test_admin_views_a_rotating_residents_submission_only_in_their_month() -> None:
-    client, repository = _client(UserRole.division_admin)
-    params = {"unit_id": str(ICU), "staff_member_id": str(ROTATING.id)}
-    assert client.get("/submissions", params={**params, "month": MONTH}).status_code == 200
-    assert client.get("/submissions", params={**params, "month": OTHER_MONTH}).status_code == 404
-    assert repository.read == [(ICU, ROTATING.id, MONTH)]
+def test_a_stranger_is_denied() -> None:
+    client, repository = _client(UserRole.user, STRANGER_USER, user_unit_id=ICU)
+    with pytest.raises(AuthorizationError):
+        client.post("/submissions", params={"unit_id": str(HOME), "month": MONTH}, json={"entries": []})
+    assert repository.saved == []
 
 
 @pytest.mark.parametrize("user_id, month, expected", [
@@ -183,19 +171,17 @@ def test_status_lists_non_resident_staff(monkeypatch: pytest.MonkeyPatch) -> Non
     assert [row["name"] for row in service.get_submission_status(HOME, MONTH)] == ["Staying", "Intern"]
 
 
-def test_status_lists_residents_where_they_submit() -> None:
+def test_status_lists_residents_in_their_own_unit_also_while_rotating() -> None:
     service, repository = _service()
 
-    def names(unit_id: UUID, month: str) -> list[str]:
-        return [row["name"] for row in service.get_submission_status(unit_id, month)]
+    def statuses(unit_id: UUID, month: str) -> list[tuple[str, bool]]:
+        return [(row["name"], row["submitted"]) for row in service.get_submission_status(unit_id, month)]
 
-    assert names(ICU, MONTH) == ["Rotating"]
-    assert names(HOME, MONTH) == ["Staying"]
-    assert names(ICU, OTHER_MONTH) == []
-    assert names(HOME, OTHER_MONTH) == ["Rotating", "Staying"]
-    # Already submitted at home: still listed there.
+    assert statuses(HOME, MONTH) == [("Rotating", False), ("Staying", False)]
+    assert statuses(ICU, MONTH) == []
     repository.saved.append((HOME, ROTATING.id, MONTH))
-    assert names(HOME, MONTH) == ["Rotating", "Staying"]
+    assert statuses(HOME, MONTH) == [("Rotating", True), ("Staying", False)]
+    assert statuses(ICU, MONTH) == []
 
 
 def test_is_active_in_month() -> None:

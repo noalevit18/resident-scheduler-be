@@ -37,14 +37,15 @@ def _authorize_submitter(
     user: UserResponse, unit_id: UUID, month: str, current_user: dict,
     authz: AuthorizationService, service: StaffMemberSubmissionService,
 ) -> bool:
-    """Lets in whoever may act on the unit, and the residents of other units
-    rotating into it in the month. Returns False when the caller is let in only
-    as a rotating resident — their own submission is then all they may access."""
+    """Lets in whoever may act on the unit, and its own staff members whose
+    user account is of another unit (e.g. the nurtured unit they rotate into).
+    Returns False when the caller is let in only as such a member — their own
+    submission is then all they may access."""
     try:
         authz.authorize_unit(user, unit_id)
         return True
     except AuthorizationError:
-        if service.is_rotational_resident(unit_id, month, current_user):
+        if service.is_own_member(unit_id, month, current_user):
             return False
         raise
 
@@ -119,7 +120,7 @@ def get_staff_member_submission_metadata(
 ):
     _validate_month(month)
     user = authz.get_logged_in_user_or_raise(current_user)
-    # Open to the whole division: a resident (a unit admin included) submits in the unit they rotate into.
+    # Open to the whole division: a member whose user account is of another unit submits in their own unit.
     authz.authorize_division_view(user, unit_id)
     return service.get(unit_id, month, SubmissionScope.SCHEDULE)
 
